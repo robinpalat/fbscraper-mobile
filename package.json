@@ -1,0 +1,14 @@
+{
+  "name": "fbscraper-mobile",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "PWA de vinculación y notificaciones Web Push de FBScraper",
+  "scripts": {
+    "test": "node --test tests/",
+    "serve": "python3 -m http.server 8080"
+  },
+  "engines": {
+    "node": ">=20"
+  }
+}

@@ -1,0 +1,111 @@
+<!doctype html>
+<html lang="es">
+  <head>
+    <meta charset="utf-8" />
+    <meta
+      name="viewport"
+      content="width=device-width, initial-scale=1, viewport-fit=cover"
+    />
+    <title>FBScraper Mobile</title>
+    <meta name="theme-color" content="#1b1f24" />
+    <meta name="description" content="Vinculación y notificaciones de FBScraper para Android." />
+    <link rel="manifest" href="./manifest.webmanifest" />
+    <link rel="icon" type="image/png" href="./assets/icon-192.png" />
+    <link rel="apple-touch-icon" href="./assets/icon-180.png" />
+    <link rel="stylesheet" href="./styles/main.css" />
+  </head>
+  <body>
+    <header class="app-header">
+      <img class="app-icon" src="./assets/icon-192.png" alt="" width="48" height="48" />
+      <div>
+        <h1>FBScraper Mobile</h1>
+        <p class="subtitle">Vinculación y notificaciones</p>
+      </div>
+    </header>
+
+    <main>
+      <section class="card" aria-labelledby="status-title">
+        <h2 id="status-title">Estado</h2>
+        <ul class="status-list">
+          <li>
+            <span>Compatibilidad</span>
+            <strong id="status-support" data-kind="muted">Comprobando…</strong>
+          </li>
+          <li>
+            <span>Permiso</span>
+            <strong id="status-permission" data-kind="muted">Comprobando…</strong>
+          </li>
+          <li>
+            <span>Suscripción</span>
+            <strong id="status-subscription" data-kind="muted">Comprobando…</strong>
+          </li>
+          <li>
+            <span>Vinculación</span>
+            <strong id="status-linkage" data-kind="muted">Sin suscripción</strong>
+          </li>
+        </ul>
+      </section>
+
+      <section class="card" aria-labelledby="device-title">
+        <h2 id="device-title">Dispositivo</h2>
+        <p class="hint">Identificador público (no es una credencial):</p>
+        <code id="device-id" class="device-id">…</code>
+        <label for="device-name">Nombre del dispositivo (opcional)</label>
+        <input
+          id="device-name"
+          type="text"
+          maxlength="120"
+          placeholder="Pixel 8"
+          autocomplete="off"
+        />
+      </section>
+
+      <section class="card" aria-labelledby="notifications-title">
+        <h2 id="notifications-title">Notificaciones</h2>
+        <p class="hint">
+          El permiso de notificaciones solo se solicita cuando pulsas el botón.
+        </p>
+        <div class="actions">
+          <button id="activate-button" class="primary" type="button" disabled>
+            Activar notificaciones
+          </button>
+          <button id="unsubscribe-button" type="button" disabled>
+            Desvincular navegador
+          </button>
+        </div>
+        <p id="vapid-warning" class="message" data-kind="warning" hidden>
+          Falta configurar la clave pública VAPID en <code>src/config.js</code>
+          antes de poder activar las notificaciones.
+        </p>
+      </section>
+
+      <section id="pairing-section" class="card" aria-labelledby="pairing-title" hidden>
+        <h2 id="pairing-title">Vinculación con Debian</h2>
+        <p class="hint">
+          En FBScraper Debian: Configuración → Notificaciones Android (Web Push)
+          → pega este JSON. El QR codifica exactamente el mismo contenido.
+        </p>
+        <div id="qr-container" class="qr" aria-live="polite"></div>
+        <pre id="pairing-json" class="json"></pre>
+        <div class="actions">
+          <button id="copy-button" type="button" disabled>Copiar JSON</button>
+          <button id="download-button" type="button" disabled>Descargar JSON</button>
+          <button id="regenerate-button" type="button" disabled>Regenerar</button>
+          <button id="imported-button" type="button" disabled>Ya lo importé en Debian</button>
+        </div>
+      </section>
+
+      <p id="message" class="message" role="status" hidden></p>
+    </main>
+
+    <footer>
+      <p>
+        La vinculación es manual. Esta aplicación no envía la suscripción a
+        ningún servidor propio.
+      </p>
+    </footer>
+
+    <script src="./src/vendor/qrcode.js"></script>
+    <script type="module" src="./src/app.js"></script>
+  </body>
+</html>

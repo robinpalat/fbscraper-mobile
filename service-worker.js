@@ -1,0 +1,242 @@
+// Classic Service Worker: receives Web Push messages and opens the PWA.
+// It is intentionally self-contained (no imports) for maximum browser
+// compatibility; the testable helpers are plain top-level functions.
+
+const DEDUPE_DB = "fbscraper-notifications";
+const DEDUPE_STORE = "seen";
+const DEDUPE_MAX_AGE_MS = 30 * 24 * 60 * 60 * 1000;
+
+function safeHttpUrl(value) {
+  if (typeof value !== "string" || !value.trim()) return null;
+  try {
+    const url = new URL(value);
+    return url.protocol === "https:" || url.protocol === "http:"
+      ? url.href
+      : null;
+  } catch {
+    return null;
+  }
+}
+
+function parsePushPayload(raw) {
+  let data = raw;
+  if (typeof raw === "string") {
+    try {
+      data = JSON.parse(raw);
+    } catch {
+      data = null;
+    }
+  }
+  if (!data || typeof data !== "object" || Array.isArray(data)) {
+    return {
+      valid: false,
+      eventId: null,
+      tag: null,
+      title: "FBScraper",
+      body: "Notificación recibida.",
+      url: null,
+      reason: "invalid-payload",
+    };
+  }
+  const eventId =
+    typeof data.event_id === "string" && data.event_id.trim()
+      ? data.event_id.trim()
+      : null;
+  return {
+    valid: eventId !== null,
+    eventId,
+    // Policy: without event_id nothing is deduplicated and every
+    // notification is shown. A synthetic id is never invented.
+    tag: eventId,
+    title:
+      typeof data.title === "string" && data.title.trim()
+        ? data.title.trim()
+        : "FBScraper",
+    body: typeof data.body === "string" ? data.body : "",
+    url: safeHttpUrl(data.url),
+    reason: eventId === null ? "missing-event-id" : null,
+  };
+}
+
+function notificationOptions(parsed, scope) {
+  const base = new URL("./", scope || "https://example.invalid/");
+  return {
+    body: parsed.body || "",
+    tag: parsed.tag ?? undefined,
+    data: { event_id: parsed.eventId, url: parsed.url },
+    icon: new URL("assets/icon-192.png", base).href,
+    badge: new URL("assets/icon-192.png", base).href,
+  };
+}
+
+function createMemoryStore() {
+  const seen = new Set();
+  return {
+    async addIfAbsent(key) {
+      if (seen.has(key)) return false;
+      seen.add(key);
+      return true;
+    },
+  };
+}
+
+function openDatabase(indexedDb) {
+  return new Promise((resolve, reject) => {
+    const request = indexedDb.open(DEDUPE_DB, 1);
+    request.onupgradeneeded = () => {
+      const database = request.result;
+      if (!database.objectStoreNames.contains(DEDUPE_STORE)) {
+        database.createObjectStore(DEDUPE_STORE);
+      }
+    };
+    request.onsuccess = () => resolve(request.result);
+    request.onerror = () => reject(request.error);
+  });
+}
+
+function createIndexedDbStore(indexedDb, now = Date.now) {
+  return {
+    async addIfAbsent(key) {
+      const database = await openDatabase(indexedDb);
+      try {
+        return await new Promise((resolve, reject) => {
+          const transaction = database.transaction(DEDUPE_STORE, "readwrite");
+          const store = transaction.objectStore(DEDUPE_STORE);
+          const addition = store.add(now(), key);
+          let outcome = null;
+          addition.onsuccess = () => {
+            outcome = true;
+          };
+          addition.onerror = (event) => {
+            if (addition.error?.name === "ConstraintError") {
+              event.preventDefault();
+              event.stopPropagation();
+              outcome = false;
+            } else {
+              reject(addition.error);
+            }
+          };
+          transaction.oncomplete = () => resolve(outcome === true);
+          transaction.onabort = () => {
+            if (transaction.error) reject(transaction.error);
+          };
+          // Best-effort pruning; entries are only timestamps.
+          const cursorRequest = store.openCursor();
+          cursorRequest.onsuccess = () => {
+            const cursor = cursorRequest.result;
+            if (!cursor) return;
+            if (now() - Number(cursor.value) > DEDUPE_MAX_AGE_MS) {
+              cursor.delete();
+            }
+            cursor.continue();
+          };
+        });
+      } finally {
+        database.close();
+      }
+    },
+  };
+}
+
+function createDedupeStore(indexedDb = globalThis.indexedDB) {
+  const memory = createMemoryStore();
+  if (!indexedDb) return memory;
+  const persistent = createIndexedDbStore(indexedDb);
+  return {
+    async addIfAbsent(key) {
+      try {
+        return await persistent.addIfAbsent(key);
+      } catch {
+        // Private mode, blocked storage or a closed database: deduplicate
+        // for the lifetime of this Service Worker instead of failing.
+        return memory.addIfAbsent(key);
+      }
+    },
+  };
+}
+
+async function markOnce(store, eventId) {
+  if (!eventId) return true;
+  if (!store || typeof store.addIfAbsent !== "function") return true;
+  return Boolean(await store.addIfAbsent(eventId));
+}
+
+async function handlePushData(raw, store) {
+  const parsed = parsePushPayload(raw);
+  const first = await markOnce(store, parsed.eventId);
+  if (!first) {
+    return { shown: false, reason: "duplicate", parsed };
+  }
+  return { shown: true, parsed, title: parsed.title };
+}
+
+function clickTarget(scope) {
+  return new URL("./", scope).href;
+}
+
+async function focusOrOpen(clientsApi, targetUrl) {
+  if (!clientsApi) return null;
+  const root = new URL("./", targetUrl).href;
+  const windows = await clientsApi.matchAll({
+    type: "window",
+    includeUncontrolled: true,
+  });
+  for (const client of windows) {
+    if (
+      typeof client.url === "string" &&
+      client.url.startsWith(root) &&
+      typeof client.focus === "function"
+    ) {
+      return client.focus();
+    }
+  }
+  return typeof clientsApi.openWindow === "function"
+    ? clientsApi.openWindow(targetUrl)
+    : null;
+}
+
+if (typeof self !== "undefined" && self.addEventListener) {
+  self.addEventListener("install", (event) => {
+    event.waitUntil(self.skipWaiting());
+  });
+
+  self.addEventListener("activate", (event) => {
+    event.waitUntil(self.clients.claim());
+  });
+
+  self.addEventListener("push", (event) => {
+    event.waitUntil(
+      (async () => {
+        try {
+          let raw = null;
+          try {
+            raw = event.data ? event.data.json() : null;
+          } catch {
+            raw = null; // Invalid payload: show the generic notification.
+          }
+          const result = await handlePushData(raw, createDedupeStore());
+          if (!result.parsed.valid) {
+            // Never log the payload: it may contain the listing or the event.
+            console.warn(
+              "FBScraper push: payload inválido o sin event_id; no se deduplica."
+            );
+          }
+          if (!result.shown) return;
+          await self.registration.showNotification(
+            result.title,
+            notificationOptions(result.parsed, self.registration.scope)
+          );
+        } catch {
+          // A push must never crash or block the Service Worker.
+        }
+      })()
+    );
+  });
+
+  self.addEventListener("notificationclick", (event) => {
+    event.notification.close();
+    event.waitUntil(
+      focusOrOpen(self.clients, clickTarget(self.registration.scope))
+    );
+  });
+}

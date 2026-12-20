@@ -1,0 +1,358 @@
+// UI controller of FBScraper Mobile. No framework: only the small modules in
+// this directory and the vendored QR encoder.
+
+import {
+  STORAGE_KEYS,
+  VAPID_PUBLIC_KEY,
+  isVapidConfigured,
+} from "./config.js";
+import {
+  getSubscription,
+  isPushSupported,
+  permissionState,
+  registerServiceWorker,
+  requestNotificationPermission,
+  subscribeToPush,
+  unsubscribeFromPush,
+  withTimeout,
+} from "./push.js";
+import {
+  buildPairingPayload,
+  getOrCreateDeviceId,
+  pairingArtifacts,
+} from "./subscription.js";
+
+const state = {
+  registration: null,
+  subscription: null,
+  pairingText: null,
+};
+
+function byId(id) {
+  return document.getElementById(id);
+}
+
+function safeStorage() {
+  try {
+    return window.localStorage;
+  } catch {
+    return null;
+  }
+}
+
+function setStatus(id, text, kind = "muted") {
+  const element = byId(id);
+  if (!element) return;
+  element.textContent = text;
+  element.dataset.kind = kind;
+}
+
+function showMessage(text, kind = "muted") {
+  const element = byId("message");
+  if (!element) return;
+  element.textContent = text;
+  element.dataset.kind = kind;
+  element.hidden = !text;
+}
+
+function importedFlag() {
+  try {
+    return safeStorage()?.getItem(STORAGE_KEYS.imported) === "1";
+  } catch {
+    return false;
+  }
+}
+
+function setImportedFlag(value) {
+  try {
+    if (value) safeStorage()?.setItem(STORAGE_KEYS.imported, "1");
+    else safeStorage()?.removeItem(STORAGE_KEYS.imported);
+  } catch {
+    // Storage may be unavailable in private mode; the UI still works.
+  }
+}
+
+function updatePermissionStatus() {
+  const permission = permissionState();
+  const labels = {
+    granted: ["Permiso concedido", "ok"],
+    denied: ["Permiso denegado; actívalo en los ajustes del navegador", "error"],
+    default: ["Permiso no solicitado", "muted"],
+    unsupported: ["Notificaciones no compatibles", "error"],
+  };
+  const [text, kind] = labels[permission] ?? labels.default;
+  setStatus("status-permission", text, kind);
+}
+
+function updateLinkageStatus() {
+  if (!state.subscription) {
+    setStatus("status-linkage", "Sin suscripción", "muted");
+    return;
+  }
+  if (importedFlag()) {
+    setStatus(
+      "status-linkage",
+      "Importación confirmada manualmente en Debian (no verificada)",
+      "ok"
+    );
+  } else {
+    setStatus(
+      "status-linkage",
+      "Pendiente de importar en FBScraper Debian",
+      "warning"
+    );
+  }
+}
+
+function updateSubscriptionStatus() {
+  setStatus(
+    "status-subscription",
+    state.subscription
+      ? "Suscripción Web Push activa en este navegador"
+      : "Sin suscripción Web Push",
+    state.subscription ? "ok" : "muted"
+  );
+}
+
+function updateButtons() {
+  const supported = isPushSupported().supported;
+  byId("activate-button").disabled = !supported || !isVapidConfigured();
+  byId("regenerate-button").disabled = !state.subscription;
+  byId("unsubscribe-button").disabled = !state.subscription;
+  byId("copy-button").disabled = !state.pairingText;
+  byId("download-button").disabled = !state.pairingText;
+  byId("imported-button").disabled = !state.pairingText || importedFlag();
+}
+
+function renderQr(text) {
+  const container = byId("qr-container");
+  if (!container) return;
+  container.replaceChildren();
+  const factory = window.qrcode;
+  if (typeof factory !== "function") {
+    container.textContent = "Generador de QR no disponible.";
+    return;
+  }
+  if (factory.stringToBytesFuncs?.["UTF-8"]) {
+    factory.stringToBytes = factory.stringToBytesFuncs["UTF-8"];
+  }
+  try {
+    const qr = factory(0, "M");
+    qr.addData(text);
+    qr.make();
+    container.innerHTML = qr.createSvgTag({
+      cellSize: 5,
+      margin: 4,
+      scalable: true,
+      alt: "Contenido de vinculación",
+    });
+  } catch {
+    container.textContent = "No se pudo generar el QR.";
+  }
+}
+
+function renderPairing() {
+  if (!state.subscription) return;
+  const payload = buildPairingPayload({
+    deviceId: byId("device-id").textContent,
+    name: byId("device-name").value,
+    subscription: state.subscription,
+  });
+  const artifacts = pairingArtifacts(payload);
+  state.pairingText = artifacts.json;
+  byId("pairing-section").hidden = false;
+  byId("pairing-json").textContent = artifacts.json;
+  renderQr(artifacts.qr);
+  updateLinkageStatus();
+  updateButtons();
+}
+
+async function activate() {
+  showMessage("");
+  if (!isVapidConfigured(VAPID_PUBLIC_KEY)) {
+    showMessage(
+      "Falta configurar la clave pública VAPID en src/config.js.",
+      "error"
+    );
+    return;
+  }
+  try {
+    const permission = await requestNotificationPermission();
+    updatePermissionStatus();
+    if (permission !== "granted") {
+      showMessage(
+        "Sin permiso de notificaciones no se puede crear la suscripción.",
+        "error"
+      );
+      return;
+    }
+    state.registration =
+      state.registration ??
+      (await withTimeout(registerServiceWorker(), 10000, null));
+    if (!state.registration) {
+      throw new Error("El Service Worker no respondió a tiempo.");
+    }
+    state.subscription = await subscribeToPush(state.registration);
+    setImportedFlag(false);
+    updateSubscriptionStatus();
+    renderPairing();
+    showMessage(
+      "Suscripción creada. Importa el JSON en FBScraper Debian para vincularla.",
+      "ok"
+    );
+  } catch (error) {
+    showMessage(error?.message || "No se pudo crear la suscripción.", "error");
+  }
+}
+
+async function unsubscribe() {
+  const proceed =
+    typeof window.confirm === "function"
+      ? window.confirm("¿Desvincular este navegador de FBScraper?")
+      : true;
+  if (!proceed) return;
+  try {
+    await unsubscribeFromPush(state.registration);
+    state.subscription = null;
+    state.pairingText = null;
+    setImportedFlag(false);
+    byId("pairing-section").hidden = true;
+    byId("pairing-json").textContent = "";
+    byId("qr-container").replaceChildren();
+    updateSubscriptionStatus();
+    updateLinkageStatus();
+    updateButtons();
+    showMessage("Suscripción eliminada de este navegador.", "ok");
+  } catch (error) {
+    showMessage(error?.message || "No se pudo desvincular.", "error");
+  }
+}
+
+async function copyPairing() {
+  if (!state.pairingText) return;
+  try {
+    if (navigator.clipboard?.writeText) {
+      await navigator.clipboard.writeText(state.pairingText);
+    } else {
+      const area = document.createElement("textarea");
+      area.value = state.pairingText;
+      document.body.append(area);
+      area.select();
+      document.execCommand("copy");
+      area.remove();
+    }
+    showMessage("JSON copiado al portapapeles.", "ok");
+  } catch {
+    showMessage("No se pudo copiar; selecciona el texto manualmente.", "error");
+  }
+}
+
+function downloadPairing() {
+  if (!state.pairingText) return;
+  const blob = new Blob([state.pairingText], { type: "application/json" });
+  const url = URL.createObjectURL(blob);
+  const anchor = document.createElement("a");
+  anchor.href = url;
+  anchor.download = "fbscraper-pairing.json";
+  anchor.click();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
+async function init() {
+  const support = isPushSupported();
+  setStatus(
+    "status-support",
+    support.supported
+      ? "Navegador compatible"
+      : `No compatible: falta ${support.missing.join(", ")}`,
+    support.supported ? "ok" : "error"
+  );
+  updatePermissionStatus();
+
+  const vapidReady = isVapidConfigured(VAPID_PUBLIC_KEY);
+  byId("vapid-warning").hidden = vapidReady;
+  if (!vapidReady) {
+    byId("activate-button").title =
+      "Configura la clave pública VAPID en src/config.js";
+  }
+
+  const deviceId = getOrCreateDeviceId(safeStorage());
+  byId("device-id").textContent = deviceId;
+  try {
+    byId("device-name").value =
+      safeStorage()?.getItem(STORAGE_KEYS.deviceName) ?? "";
+  } catch {
+    byId("device-name").value = "";
+  }
+  byId("device-name").addEventListener("change", (event) => {
+    try {
+      safeStorage()?.setItem(STORAGE_KEYS.deviceName, event.target.value);
+    } catch {
+      // Non-persistent in private mode.
+    }
+    if (state.subscription) {
+      setImportedFlag(false);
+      renderPairing();
+    }
+  });
+
+  updateSubscriptionStatus();
+  updateLinkageStatus();
+  updateButtons();
+
+  if (support.supported) {
+    // Never block the interface on Service Worker registration: some
+    // browsers resolve it slowly (or not at all in headless mode).
+    registerServiceWorker()
+      .then((registration) => {
+        state.registration = registration;
+        return getSubscription(registration).catch(() => null);
+      })
+      .then((subscription) => {
+        state.subscription = subscription;
+        if (subscription) {
+          renderPairing();
+        }
+        updateSubscriptionStatus();
+        updateLinkageStatus();
+        updateButtons();
+      })
+      .catch((error) => {
+        showMessage(
+          error?.message || "No se pudo registrar el Service Worker.",
+          "error"
+        );
+        updateSubscriptionStatus();
+        updateLinkageStatus();
+        updateButtons();
+      });
+  }
+
+  byId("activate-button").addEventListener("click", activate);
+  byId("regenerate-button").addEventListener("click", () => {
+    setImportedFlag(false);
+    renderPairing();
+  });
+  byId("unsubscribe-button").addEventListener("click", unsubscribe);
+  byId("copy-button").addEventListener("click", copyPairing);
+  byId("download-button").addEventListener("click", downloadPairing);
+  byId("imported-button").addEventListener("click", () => {
+    setImportedFlag(true);
+    updateLinkageStatus();
+    updateButtons();
+    showMessage(
+      "Confirmación manual guardada. La vinculación real depende de Debian.",
+      "ok"
+    );
+  });
+}
+
+// The DOM entry point only runs in a browser.
+
+if (typeof document !== "undefined") {
+  if (document.readyState === "loading") {
+    document.addEventListener("DOMContentLoaded", init);
+  } else {
+    init();
+  }
+}
