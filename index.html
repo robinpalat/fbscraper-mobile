@@ -24,6 +24,15 @@
     </header>
 
     <main>
+      <section class="card inbox-card" aria-labelledby="inbox-title">
+        <div class="inbox-header">
+          <h2 id="inbox-title">Publicaciones encontradas</h2>
+          <span id="inbox-count" class="count-badge" aria-label="publicaciones guardadas">0</span>
+        </div>
+        <p id="inbox-empty" class="hint">No hay publicaciones guardadas.</p>
+        <ul id="inbox-list" class="inbox-list"></ul>
+      </section>
+
       <section class="card" aria-labelledby="status-title">
         <h2 id="status-title">Estado</h2>
         <ul class="status-list">
@@ -105,6 +114,7 @@
       </p>
     </footer>
 
+    <script src="./src/inbox-core.js"></script>
     <script src="./src/vendor/qrcode.js"></script>
     <script type="module" src="./src/app.js"></script>
   </body>

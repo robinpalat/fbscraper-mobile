@@ -11,6 +11,7 @@ test("index.html only uses relative asset paths", () => {
     'href="./manifest.webmanifest"',
     'href="./styles/main.css"',
     'src="./src/app.js"',
+    'src="./src/inbox-core.js"',
     'src="./src/vendor/qrcode.js"',
     'src="./assets/icon-192.png"',
   ]) {
@@ -109,8 +110,10 @@ test("service worker and config use relative URLs", () => {
   const worker = read("service-worker.js");
   // Classic worker: no imports, so it works in every supported browser.
   assert.doesNotMatch(worker, /^\s*import\s/m);
+  assert.match(worker, /importScripts\("\.\/src\/inbox-core\.js"\)/);
   assert.match(worker, /addEventListener\("push"/);
   assert.match(worker, /addEventListener\("notificationclick"/);
+  assert.ok(exists("src/inbox-core.js"));
 });
 
 test("the vendored QR encoder is present with its MIT notice", () => {

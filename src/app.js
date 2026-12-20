@@ -28,6 +28,17 @@ const state = {
   pairingText: null,
 };
 
+let inbox = null;
+try {
+  const InboxApi = globalThis.FBScraperInbox;
+  inbox = InboxApi
+    ? InboxApi.createInbox(InboxApi.createIndexedDbBackend())
+    : null;
+} catch {
+  // IndexedDB unavailable (private mode): the rest of the PWA still works.
+  inbox = null;
+}
+
 function byId(id) {
   return document.getElementById(id);
 }
@@ -258,6 +269,123 @@ function downloadPairing() {
   setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 
+export function listingLinkAttributes(
+  url,
+  normalizeUrl = globalThis.FBScraperInbox?.normalizeFacebookUrl
+) {
+  const safe = typeof normalizeUrl === "function" ? normalizeUrl(url) : null;
+  if (!safe) return null;
+  return { href: safe, target: "_blank", rel: "noopener noreferrer" };
+}
+
+export function registerInboxRefresh(windowTarget, documentTarget, refresh) {
+  if (
+    !windowTarget?.addEventListener ||
+    !documentTarget?.addEventListener ||
+    typeof refresh !== "function"
+  ) {
+    return () => {};
+  }
+  const onFocus = () => refresh();
+  const onVisibility = () => {
+    if (!documentTarget.hidden) refresh();
+  };
+  windowTarget.addEventListener("focus", onFocus);
+  windowTarget.addEventListener("pageshow", onFocus);
+  documentTarget.addEventListener("visibilitychange", onVisibility);
+  return () => {
+    windowTarget.removeEventListener("focus", onFocus);
+    windowTarget.removeEventListener("pageshow", onFocus);
+    documentTarget.removeEventListener("visibilitychange", onVisibility);
+  };
+}
+
+function inboxPlaceholder() {
+  const placeholder = document.createElement("div");
+  placeholder.className = "inbox-thumb placeholder";
+  placeholder.setAttribute("aria-hidden", "true");
+  placeholder.textContent = "?";
+  return placeholder;
+}
+
+function renderInbox(rows) {
+  const list = byId("inbox-list");
+  list.replaceChildren();
+  byId("inbox-count").textContent = String(rows.length);
+  byId("inbox-empty").hidden = rows.length > 0;
+  byId("inbox-empty").textContent = "No hay publicaciones guardadas.";
+
+  for (const record of rows) {
+    const item = document.createElement("li");
+    item.className = "inbox-item";
+
+    let thumbnail;
+    if (record.imageUrl) {
+      thumbnail = document.createElement("div");
+      thumbnail.className = "inbox-thumb";
+      const image = document.createElement("img");
+      image.src = record.imageUrl;
+      image.alt = "";
+      image.loading = "lazy";
+      image.decoding = "async";
+      image.referrerPolicy = "no-referrer";
+      image.addEventListener(
+        "error",
+        () => thumbnail.replaceWith(inboxPlaceholder()),
+        { once: true }
+      );
+      thumbnail.append(image);
+    } else {
+      thumbnail = inboxPlaceholder();
+    }
+
+    const content = document.createElement("div");
+    content.className = "inbox-content";
+    const attributes = listingLinkAttributes(record.url);
+    const link = document.createElement("a");
+    link.textContent = record.url;
+    if (attributes) {
+      link.href = attributes.href;
+      link.target = attributes.target;
+      link.rel = attributes.rel;
+    } else {
+      link.setAttribute("aria-disabled", "true");
+    }
+    content.append(link);
+
+    const remove = document.createElement("button");
+    remove.type = "button";
+    remove.className = "inbox-remove";
+    remove.textContent = "Eliminar";
+    remove.setAttribute("aria-label", `Eliminar ${record.url}`);
+    remove.addEventListener("click", async () => {
+      try {
+        await inbox?.remove(record.id);
+        await refreshInbox();
+      } catch {
+        showMessage("No se pudo eliminar la publicación.", "error");
+      }
+    });
+
+    item.append(thumbnail, content, remove);
+    list.append(item);
+  }
+}
+
+async function refreshInbox() {
+  if (inbox === null) {
+    byId("inbox-empty").textContent =
+      "IndexedDB no está disponible; la bandeja no puede mostrarse.";
+    return;
+  }
+  try {
+    renderInbox(await inbox.list());
+  } catch {
+    byId("inbox-empty").hidden = false;
+    byId("inbox-empty").textContent = "No se pudo leer la bandeja.";
+  }
+}
+
 async function init() {
   const support = isPushSupported();
   setStatus(
@@ -268,6 +396,9 @@ async function init() {
     support.supported ? "ok" : "error"
   );
   updatePermissionStatus();
+
+  registerInboxRefresh(window, document, refreshInbox);
+  refreshInbox();
 
   const vapidReady = isVapidConfigured(VAPID_PUBLIC_KEY);
   byId("vapid-warning").hidden = vapidReady;

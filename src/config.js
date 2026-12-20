@@ -6,7 +6,8 @@
 
 export const APP_NAME = "FBScraper Mobile";
 
-export const VAPID_PUBLIC_KEY = "";
+export const VAPID_PUBLIC_KEY =
+  "BGEV10Y6msEY3x-1ZPQRoy25b-G5bqJcoA9vpf8-mCRKyQNdOJlSJiT79UvAul4b9wMmwng_qX4crDLaZzH3-Xo";
 
 // Relative on purpose: the PWA must work under a GitHub Pages project subpath
 // such as https://robinpalat.github.io/fbscraper-mobile/.

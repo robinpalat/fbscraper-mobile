@@ -6,6 +6,10 @@ const DEDUPE_DB = "fbscraper-notifications";
 const DEDUPE_STORE = "seen";
 const DEDUPE_MAX_AGE_MS = 30 * 24 * 60 * 60 * 1000;
 
+if (typeof importScripts === "function") {
+  importScripts("./src/inbox-core.js");
+}
+
 function safeHttpUrl(value) {
   if (typeof value !== "string" || !value.trim()) return null;
   try {
@@ -13,6 +17,16 @@ function safeHttpUrl(value) {
     return url.protocol === "https:" || url.protocol === "http:"
       ? url.href
       : null;
+  } catch {
+    return null;
+  }
+}
+
+function safeHttpsUrl(value) {
+  if (typeof value !== "string" || !value.trim()) return null;
+  try {
+    const url = new URL(value);
+    return url.protocol === "https:" ? url.href : null;
   } catch {
     return null;
   }
@@ -35,6 +49,8 @@ function parsePushPayload(raw) {
       title: "FBScraper",
       body: "Notificación recibida.",
       url: null,
+      listingIds: [],
+      items: [],
       reason: "invalid-payload",
     };
   }
@@ -42,6 +58,30 @@ function parsePushPayload(raw) {
     typeof data.event_id === "string" && data.event_id.trim()
       ? data.event_id.trim()
       : null;
+  const listingIds = Array.isArray(data.listing_ids)
+    ? data.listing_ids
+        .filter(
+          (value) =>
+            typeof value === "number" || typeof value === "string"
+        )
+        .map(String)
+    : [];
+  const items = Array.isArray(data.items)
+    ? data.items
+        .filter((item) => item && typeof item === "object")
+        .map((item) => ({
+          listing_id:
+            typeof item.listing_id === "number" ||
+            typeof item.listing_id === "string"
+              ? item.listing_id
+              : null,
+          url: safeHttpUrl(item.url),
+          image_url: safeHttpsUrl(item.image_url),
+        }))
+        .filter((item) => item.url !== null)
+    : [];
+  const url =
+    safeHttpUrl(data.url) ?? (items.length ? items[0].url : null);
   return {
     valid: eventId !== null,
     eventId,
@@ -53,7 +93,9 @@ function parsePushPayload(raw) {
         ? data.title.trim()
         : "FBScraper",
     body: typeof data.body === "string" ? data.body : "",
-    url: safeHttpUrl(data.url),
+    url,
+    listingIds,
+    items,
     reason: eventId === null ? "missing-event-id" : null,
   };
 }
@@ -161,13 +203,25 @@ async function markOnce(store, eventId) {
   return Boolean(await store.addIfAbsent(eventId));
 }
 
-async function handlePushData(raw, store) {
+async function handlePushData(raw, store, inbox) {
   const parsed = parsePushPayload(raw);
+  let inboxResults = [];
+  if (inbox) {
+    try {
+      inboxResults = await inbox.savePayload(
+        parsed.items.length
+          ? { items: parsed.items }
+          : { url: parsed.url, listing_ids: parsed.listingIds }
+      );
+    } catch {
+      inboxResults = [{ saved: false, reason: "error" }];
+    }
+  }
   const first = await markOnce(store, parsed.eventId);
   if (!first) {
-    return { shown: false, reason: "duplicate", parsed };
+    return { shown: false, reason: "duplicate", parsed, inbox: inboxResults };
   }
-  return { shown: true, parsed, title: parsed.title };
+  return { shown: true, parsed, title: parsed.title, inbox: inboxResults };
 }
 
 function clickTarget(scope) {
@@ -195,6 +249,28 @@ async function focusOrOpen(clientsApi, targetUrl) {
     : null;
 }
 
+async function openNotificationTarget(clientsApi, scope, url) {
+  const root = clickTarget(scope);
+  const normalizer = globalThis.FBScraperInbox?.normalizeFacebookUrl;
+  const target = typeof normalizer === "function" ? normalizer(url) : null;
+  if (!target) {
+    return focusOrOpen(clientsApi, root);
+  }
+  return typeof clientsApi?.openWindow === "function"
+    ? clientsApi.openWindow(target)
+    : null;
+}
+
+function createInboxIfPossible() {
+  try {
+    const api = globalThis.FBScraperInbox;
+    if (!api) return null;
+    return api.createInbox(api.createIndexedDbBackend());
+  } catch {
+    return null;
+  }
+}
+
 if (typeof self !== "undefined" && self.addEventListener) {
   self.addEventListener("install", (event) => {
     event.waitUntil(self.skipWaiting());
@@ -214,7 +290,11 @@ if (typeof self !== "undefined" && self.addEventListener) {
           } catch {
             raw = null; // Invalid payload: show the generic notification.
           }
-          const result = await handlePushData(raw, createDedupeStore());
+          const result = await handlePushData(
+            raw,
+            createDedupeStore(),
+            createInboxIfPossible()
+          );
           if (!result.parsed.valid) {
             // Never log the payload: it may contain the listing or the event.
             console.warn(
@@ -236,7 +316,11 @@ if (typeof self !== "undefined" && self.addEventListener) {
   self.addEventListener("notificationclick", (event) => {
     event.notification.close();
     event.waitUntil(
-      focusOrOpen(self.clients, clickTarget(self.registration.scope))
+      openNotificationTarget(
+        self.clients,
+        self.registration.scope,
+        event.notification?.data?.url ?? null
+      )
     );
   });
 }

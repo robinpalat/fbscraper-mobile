@@ -1,0 +1,320 @@
+// Permanent inbox shared by the page and the Service Worker.
+//
+// Classic script on purpose: index.html loads it with <script> and the Service
+// Worker with importScripts(). It never stores images, descriptions, prices or
+// seller data: only a stable id, the Facebook URL, an optional remote image
+// reference and the reception timestamp. Records never expire.
+
+(function (global) {
+  "use strict";
+
+  const DB_NAME = "fbscraper-inbox";
+  const DB_VERSION = 1;
+  const STORE = "listings";
+  const MAX_IMAGE_URL_LENGTH = 2048;
+  const FACEBOOK_HOSTS = Object.freeze(["facebook.com", "fb.com", "fb.watch"]);
+
+  function isFacebookHost(hostname) {
+    const host = String(hostname || "").toLowerCase();
+    return FACEBOOK_HOSTS.some(
+      (domain) => host === domain || host.endsWith("." + domain)
+    );
+  }
+
+  function normalizeFacebookUrl(raw) {
+    if (typeof raw !== "string" || !raw.trim()) return null;
+    let url;
+    try {
+      url = new URL(raw.trim());
+    } catch {
+      return null;
+    }
+    if (url.protocol !== "http:" && url.protocol !== "https:") return null;
+    if (url.username || url.password) return null;
+    if (!isFacebookHost(url.hostname)) return null;
+    // Canonical form: HTTPS, no query, no fragment, no trailing slash. The
+    // query of a Marketplace item is tracking; the path identifies it.
+    let path = url.pathname || "/";
+    if (path.length > 1) path = path.replace(/\/+$/, "");
+    return `https://${url.hostname.toLowerCase()}${path}`;
+  }
+
+  function normalizeImageUrl(raw) {
+    if (typeof raw !== "string" || !raw.trim()) return null;
+    const text = raw.trim();
+    if (text.length > MAX_IMAGE_URL_LENGTH || /\s/.test(text)) return null;
+    let url;
+    try {
+      url = new URL(text);
+    } catch {
+      return null;
+    }
+    if (url.protocol !== "https:") return null;
+    if (!url.hostname || url.username || url.password) return null;
+    return text;
+  }
+
+  function stableListingId({ listingId, url }) {
+    const id =
+      listingId === null || listingId === undefined
+        ? ""
+        : String(listingId).trim();
+    // Never use event_id here: one event may carry several publications.
+    return id ? `listing:${id}` : `url:${url}`;
+  }
+
+  function itemsFromPayload(payload) {
+    if (!payload || typeof payload !== "object") return [];
+    if (Array.isArray(payload.items) && payload.items.length) {
+      return payload.items;
+    }
+    // Backward compatibility with the pre-items payload.
+    if (typeof payload.url === "string" && payload.url.trim()) {
+      const ids = Array.isArray(payload.listing_ids)
+        ? payload.listing_ids
+        : [];
+      return [
+        {
+          listing_id: ids.length === 1 ? ids[0] : null,
+          url: payload.url,
+          image_url: null,
+        },
+      ];
+    }
+    return [];
+  }
+
+  function createMemoryBackend() {
+    const byId = new Map();
+    const byUrl = new Map();
+    return {
+      async add(record) {
+        if (byId.has(record.id) || byUrl.has(record.url)) {
+          return { saved: false, reason: "duplicate", id: record.id };
+        }
+        byId.set(record.id, { ...record });
+        byUrl.set(record.url, record.id);
+        return { saved: true, id: record.id };
+      },
+      async get(id) {
+        const record = byId.get(id);
+        return record ? { ...record } : null;
+      },
+      async findByUrl(url) {
+        const id = byUrl.get(url);
+        return id ? { ...byId.get(id) } : null;
+      },
+      async list() {
+        return Array.from(byId.values(), (record) => ({ ...record }));
+      },
+      async remove(id) {
+        const record = byId.get(id);
+        if (!record) return false;
+        byId.delete(id);
+        byUrl.delete(record.url);
+        return true;
+      },
+    };
+  }
+
+  function openDatabase(indexedDb, dbName) {
+    return new Promise((resolve, reject) => {
+      const request = indexedDb.open(dbName, DB_VERSION);
+      request.onupgradeneeded = () => {
+        const database = request.result;
+        if (!database.objectStoreNames.contains(STORE)) {
+          const store = database.createObjectStore(STORE, { keyPath: "id" });
+          store.createIndex("url", "url", { unique: true });
+          store.createIndex("receivedAt", "receivedAt");
+        }
+      };
+      request.onsuccess = () => resolve(request.result);
+      request.onerror = () => reject(request.error);
+    });
+  }
+
+  function createIndexedDbBackend(
+    indexedDb = global.indexedDB,
+    { dbName = DB_NAME } = {}
+  ) {
+    if (!indexedDb) {
+      throw new Error("IndexedDB no está disponible.");
+    }
+    const open = () => openDatabase(indexedDb, dbName);
+    return {
+      async add(record) {
+        const database = await open();
+        return new Promise((resolve, reject) => {
+          const transaction = database.transaction(STORE, "readwrite");
+          const store = transaction.objectStore(STORE);
+          const request = store.add(record);
+          let outcome = { saved: false, reason: "duplicate", id: record.id };
+          request.onsuccess = () => {
+            outcome = { saved: true, id: record.id };
+          };
+          request.onerror = (event) => {
+            if (request.error?.name === "ConstraintError") {
+              event.preventDefault();
+              event.stopPropagation();
+              outcome = { saved: false, reason: "duplicate", id: record.id };
+            }
+          };
+          transaction.oncomplete = () => {
+            database.close();
+            resolve(outcome);
+          };
+          transaction.onabort = () => {
+            database.close();
+            reject(transaction.error || request.error);
+          };
+        });
+      },
+      async get(id) {
+        const database = await open();
+        return new Promise((resolve, reject) => {
+          const transaction = database.transaction(STORE, "readonly");
+          const request = transaction.objectStore(STORE).get(id);
+          let value = null;
+          request.onsuccess = () => {
+            value = request.result ?? null;
+          };
+          transaction.oncomplete = () => {
+            database.close();
+            resolve(value);
+          };
+          transaction.onabort = () => {
+            database.close();
+            reject(transaction.error);
+          };
+        });
+      },
+      async findByUrl(url) {
+        const database = await open();
+        return new Promise((resolve, reject) => {
+          const transaction = database.transaction(STORE, "readonly");
+          const request = transaction.objectStore(STORE).index("url").get(url);
+          let value = null;
+          request.onsuccess = () => {
+            value = request.result ?? null;
+          };
+          transaction.oncomplete = () => {
+            database.close();
+            resolve(value);
+          };
+          transaction.onabort = () => {
+            database.close();
+            reject(transaction.error);
+          };
+        });
+      },
+      async list() {
+        const database = await open();
+        return new Promise((resolve, reject) => {
+          const transaction = database.transaction(STORE, "readonly");
+          const request = transaction.objectStore(STORE).getAll();
+          let rows = [];
+          request.onsuccess = () => {
+            rows = request.result ?? [];
+          };
+          transaction.oncomplete = () => {
+            database.close();
+            resolve(rows);
+          };
+          transaction.onabort = () => {
+            database.close();
+            reject(transaction.error);
+          };
+        });
+      },
+      async remove(id) {
+        const database = await open();
+        return new Promise((resolve, reject) => {
+          const transaction = database.transaction(STORE, "readwrite");
+          const store = transaction.objectStore(STORE);
+          const lookup = store.get(id);
+          let deleted = false;
+          lookup.onsuccess = () => {
+            if (lookup.result) {
+              deleted = true;
+              store.delete(id);
+            }
+          };
+          transaction.oncomplete = () => {
+            database.close();
+            resolve(deleted);
+          };
+          transaction.onabort = () => {
+            database.close();
+            reject(transaction.error);
+          };
+        });
+      },
+    };
+  }
+
+  function createInbox(backend) {
+    async function save({ listingId, url, imageUrl, receivedAt } = {}) {
+      const canonical = normalizeFacebookUrl(url);
+      if (!canonical) {
+        return { saved: false, reason: "invalid-url" };
+      }
+      const id = stableListingId({ listingId, url: canonical });
+      const existing =
+        (await backend.get(id)) || (await backend.findByUrl(canonical));
+      if (existing) {
+        return { saved: false, reason: "duplicate", id: existing.id };
+      }
+      const record = {
+        id,
+        url: canonical,
+        imageUrl: normalizeImageUrl(imageUrl),
+        receivedAt: Number.isFinite(receivedAt) ? receivedAt : Date.now(),
+      };
+      return backend.add(record);
+    }
+
+    async function savePayload(payload) {
+      const results = [];
+      for (const item of itemsFromPayload(payload)) {
+        try {
+          results.push(
+            await save({
+              listingId: item.listing_id,
+              url: item.url,
+              imageUrl: item.image_url,
+            })
+          );
+        } catch {
+          // One broken item never discards the rest of the event.
+          results.push({ saved: false, reason: "error" });
+        }
+      }
+      return results;
+    }
+
+    async function list() {
+      const rows = await backend.list();
+      return rows.sort((left, right) => right.receivedAt - left.receivedAt);
+    }
+
+    return {
+      save,
+      savePayload,
+      list,
+      remove: (id) => backend.remove(id),
+      get: (id) => backend.get(id),
+    };
+  }
+
+  global.FBScraperInbox = Object.freeze({
+    DB_NAME,
+    FACEBOOK_HOSTS,
+    normalizeFacebookUrl,
+    normalizeImageUrl,
+    stableListingId,
+    itemsFromPayload,
+    createMemoryBackend,
+    createIndexedDbBackend,
+    createInbox,
+  });
+})(globalThis);

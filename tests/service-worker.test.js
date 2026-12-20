@@ -7,6 +7,10 @@ const source = readFileSync(
   new URL("../service-worker.js", import.meta.url),
   "utf8"
 );
+const inboxSource = readFileSync(
+  new URL("../src/inbox-core.js", import.meta.url),
+  "utf8"
+);
 
 function loadServiceWorker() {
   const sandbox = {
@@ -18,10 +22,12 @@ function loadServiceWorker() {
     Number,
     JSON,
     queueMicrotask,
+    importScripts() {},
     self: { addEventListener() {} },
   };
   sandbox.globalThis = sandbox;
   vm.createContext(sandbox);
+  vm.runInContext(inboxSource, sandbox);
   vm.runInContext(source, sandbox);
   return sandbox;
 }
@@ -153,3 +159,147 @@ test("dedupe falls back to memory when IndexedDB fails", async () => {
   assert.equal(await store.addIfAbsent("event-1"), true);
   assert.equal(await store.addIfAbsent("event-1"), false);
 });
+
+function memoryInbox(sw) {
+  return sw.FBScraperInbox.createInbox(
+    sw.FBScraperInbox.createMemoryBackend()
+  );
+}
+
+const MULTI_ITEM = JSON.stringify({
+  event_id: "run:9:new-listings",
+  kind: "new_listing",
+  title: "2 anuncios nuevos",
+  items: [
+    {
+      listing_id: 1,
+      url: "https://www.facebook.com/marketplace/item/1/",
+      image_url: "https://scontent.example.fbcdn.net/1.jpg",
+    },
+    {
+      listing_id: 2,
+      url: "https://www.facebook.com/marketplace/item/2/",
+    },
+  ],
+});
+
+test("several items in one push create independent inbox entries", async () => {
+  const sw = loadServiceWorker();
+  const inbox = memoryInbox(sw);
+
+  const result = await sw.handlePushData(
+    MULTI_ITEM,
+    sw.createMemoryStore(),
+    inbox
+  );
+
+  assert.equal(result.shown, true);
+  const rows = await inbox.list();
+  assert.equal(rows.length, 2);
+  assert.equal(
+    JSON.stringify(rows.map((row) => row.id).sort()),
+    '["listing:1","listing:2"]'
+  );
+  const first = rows.find((row) => row.id === "listing:1");
+  const second = rows.find((row) => row.id === "listing:2");
+  assert.equal(first.imageUrl, "https://scontent.example.fbcdn.net/1.jpg");
+  assert.equal(second.imageUrl, null);
+});
+
+test("a repeated event never duplicates inbox entries", async () => {
+  const sw = loadServiceWorker();
+  const inbox = memoryInbox(sw);
+  const store = sw.createMemoryStore();
+
+  await sw.handlePushData(MULTI_ITEM, store, inbox);
+  const second = await sw.handlePushData(MULTI_ITEM, store, inbox);
+
+  assert.equal(second.shown, false);
+  assert.equal((await inbox.list()).length, 2);
+});
+
+test("an invalid image does not lose the publication", async () => {
+  const sw = loadServiceWorker();
+  const inbox = memoryInbox(sw);
+  const payload = JSON.stringify({
+    items: [
+      {
+        listing_id: 5,
+        url: "https://www.facebook.com/marketplace/item/5/",
+        image_url: "http://insecure.example/5.jpg",
+      },
+    ],
+  });
+
+  await sw.handlePushData(payload, sw.createMemoryStore(), inbox);
+
+  const rows = await inbox.list();
+  assert.equal(rows.length, 1);
+  assert.equal(rows[0].imageUrl, null);
+});
+
+test("an invalid publication URL is not stored but the notification is shown", async () => {
+  const sw = loadServiceWorker();
+  const inbox = memoryInbox(sw);
+  const payload = JSON.stringify({
+    event_id: "run:10:new-listings",
+    items: [
+      {
+        listing_id: 6,
+        url: "https://evil.example/marketplace/item/6/",
+      },
+    ],
+  });
+
+  const result = await sw.handlePushData(
+    payload,
+    sw.createMemoryStore(),
+    inbox
+  );
+
+  assert.equal(result.shown, true);
+  assert.equal((await inbox.list()).length, 0);
+});
+
+test("legacy payloads still create one inbox entry", async () => {
+  const sw = loadServiceWorker();
+  const inbox = memoryInbox(sw);
+  const payload = JSON.stringify({
+    event_id: "run:11:new-listings",
+    url: "https://www.facebook.com/marketplace/item/11/",
+    listing_ids: [11],
+  });
+
+  await sw.handlePushData(payload, sw.createMemoryStore(), inbox);
+
+  const rows = await inbox.list();
+  assert.equal(rows.length, 1);
+  assert.equal(rows[0].id, "listing:11");
+});
+
+test("notification click opens a valid Facebook URL or the PWA", async () => {
+  const sw = loadServiceWorker();
+  const scope = "https://robinpalat.github.io/fbscraper-mobile/";
+  const opened = [];
+  const clients = {
+    matchAll: async () => [],
+    openWindow: async (url) => {
+      opened.push(url);
+      return "opened";
+    },
+  };
+
+  await sw.openNotificationTarget(
+    clients,
+    scope,
+    "https://m.facebook.com/marketplace/item/5/?ref=x"
+  );
+  await sw.openNotificationTarget(clients, scope, "https://evil.example/x");
+
+  assert.equal(
+    opened[0],
+    "https://m.facebook.com/marketplace/item/5"
+  );
+  assert.equal(opened[1], scope);
+});
+
