@@ -8,7 +8,7 @@
     />
     <title>FBScraper Mobile</title>
     <meta name="theme-color" content="#1b1f24" />
-    <meta name="description" content="Vinculación y notificaciones de FBScraper para Android." />
+    <meta name="description" content="Bandeja y notificaciones de FBScraper para Android." />
     <link rel="manifest" href="./manifest.webmanifest" />
     <link rel="icon" type="image/png" href="./assets/icon-192.png" />
     <link rel="apple-touch-icon" href="./assets/icon-180.png" />
@@ -16,103 +16,170 @@
   </head>
   <body>
     <header class="app-header">
-      <img class="app-icon" src="./assets/icon-192.png" alt="" width="48" height="48" />
-      <div>
+      <img class="app-icon" src="./assets/icon-192.png" alt="" width="40" height="40" />
+      <div class="app-identity">
         <h1>FBScraper Mobile</h1>
-        <p class="subtitle">Vinculación y notificaciones</p>
+        <p class="subtitle">Bandeja y notificaciones</p>
+      </div>
+      <div class="header-actions">
+        <button
+          id="status-button"
+          class="icon-button"
+          type="button"
+          aria-label="Ver estado"
+          title="Estado"
+        >
+          <span id="status-dot" class="status-dot" data-kind="error"></span>
+        </button>
+        <button
+          id="settings-button"
+          class="icon-button"
+          type="button"
+          aria-label="Configuración"
+          title="Configuración"
+        >
+          <svg viewBox="0 0 24 24" width="22" height="22" aria-hidden="true">
+            <path fill="currentColor" d="M19.14 12.94c.04-.3.06-.61.06-.94 0-.32-.02-.64-.07-.94l2.03-1.58c.18-.14.23-.41.12-.61l-1.92-3.32c-.12-.22-.37-.29-.59-.22l-2.39.96c-.5-.38-1.03-.7-1.62-.94L14.4 2.81c-.04-.24-.24-.41-.48-.41h-3.84c-.24 0-.43.17-.47.41L9.25 5.35c-.59.24-1.13.57-1.62.94l-2.39-.96c-.22-.08-.47 0-.59.22L2.74 8.87c-.12.21-.08.47.12.61l2.03 1.58c-.05.3-.09.63-.09.94s.02.64.07.94l-2.03 1.58c-.18.14-.23.41-.12.61l1.92 3.32c.12.22.37.29.59.22l2.39-.96c.5.38 1.03.7 1.62.94l.36 2.54c.05.24.24.41.48.41h3.84c.24 0 .44-.17.47-.41l.36-2.54c.59-.24 1.13-.56 1.62-.94l2.39.96c.22.08.47 0 .59-.22l1.92-3.32c.12-.22.07-.47-.12-.61l-2.01-1.58zM12 15.6c-1.98 0-3.6-1.62-3.6-3.6s1.62-3.6 3.6-3.6 3.6 1.62 3.6 3.6-1.62 3.6-3.6 3.6z"/>
+          </svg>
+        </button>
       </div>
     </header>
 
     <main>
-      <section class="card inbox-card" aria-labelledby="inbox-title">
-        <div class="inbox-header">
-          <h2 id="inbox-title">Publicaciones encontradas</h2>
-          <span id="inbox-count" class="count-badge" aria-label="publicaciones guardadas">0</span>
-        </div>
-        <p id="inbox-empty" class="hint">No hay publicaciones guardadas.</p>
-        <ul id="inbox-list" class="inbox-list"></ul>
-      </section>
-
-      <section class="card" aria-labelledby="status-title">
-        <h2 id="status-title">Estado</h2>
-        <ul class="status-list">
-          <li>
-            <span>Compatibilidad</span>
-            <strong id="status-support" data-kind="muted">Comprobando…</strong>
-          </li>
-          <li>
-            <span>Permiso</span>
-            <strong id="status-permission" data-kind="muted">Comprobando…</strong>
-          </li>
-          <li>
-            <span>Suscripción</span>
-            <strong id="status-subscription" data-kind="muted">Comprobando…</strong>
-          </li>
-          <li>
-            <span>Vinculación</span>
-            <strong id="status-linkage" data-kind="muted">Sin suscripción</strong>
-          </li>
-        </ul>
-      </section>
-
-      <section class="card" aria-labelledby="device-title">
-        <h2 id="device-title">Dispositivo</h2>
-        <p class="hint">Identificador público (no es una credencial):</p>
-        <code id="device-id" class="device-id">…</code>
-        <label for="device-name">Nombre del dispositivo (opcional)</label>
-        <input
-          id="device-name"
-          type="text"
-          maxlength="120"
-          placeholder="Pixel 8"
-          autocomplete="off"
-        />
-      </section>
-
-      <section class="card" aria-labelledby="notifications-title">
-        <h2 id="notifications-title">Notificaciones</h2>
-        <p class="hint">
-          El permiso de notificaciones solo se solicita cuando pulsas el botón.
-        </p>
-        <div class="actions">
-          <button id="activate-button" class="primary" type="button" disabled>
-            Activar notificaciones
+      <!-- ------------------------------------------------------------ home -->
+      <section id="view-home" class="view" data-view="home">
+        <section class="card inbox-card" aria-labelledby="inbox-title">
+          <div class="inbox-header">
+            <h2 id="inbox-title">Publicaciones encontradas</h2>
+            <span id="inbox-count" class="count-badge" aria-label="publicaciones guardadas">0</span>
+          </div>
+          <p id="inbox-empty" class="hint">No hay publicaciones guardadas.</p>
+          <ul id="inbox-list" class="inbox-list"></ul>
+        </section>
+        <footer class="inbox-footer">
+          <button id="clear-inbox-button" class="danger-button" type="button" hidden>
+            <svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true">
+              <path fill="currentColor" d="M6 19c0 1.1.9 2 2 2h8c1.1 0 2-.9 2-2V7H6v12zM19 4h-3.5l-1-1h-5l-1 1H5v2h14V4z"/>
+            </svg>
+            <span>Eliminar todas las publicaciones</span>
           </button>
-          <button id="unsubscribe-button" type="button" disabled>
-            Desvincular navegador
+        </footer>
+      </section>
+
+      <!-- -------------------------------------------------------- settings -->
+      <section id="view-settings" class="view" data-view="settings" hidden>
+        <div class="view-header">
+          <button id="settings-back" class="back-button" type="button">
+            ← Volver
           </button>
+          <h2>Configuración</h2>
         </div>
-        <p id="vapid-warning" class="message" data-kind="warning" hidden>
-          Falta configurar la clave pública VAPID en <code>src/config.js</code>
-          antes de poder activar las notificaciones.
+
+        <section class="card" aria-labelledby="device-title">
+          <h2 id="device-title">Dispositivo</h2>
+          <p class="hint">Identificador público (no es una credencial):</p>
+          <code id="device-id" class="device-id">…</code>
+          <label for="device-name">Nombre del dispositivo (opcional)</label>
+          <input
+            id="device-name"
+            type="text"
+            maxlength="120"
+            placeholder="Pixel 8"
+            autocomplete="off"
+          />
+        </section>
+
+        <section class="card" aria-labelledby="notifications-title">
+          <h2 id="notifications-title">Notificaciones</h2>
+          <p class="hint">
+            El permiso de notificaciones solo se solicita cuando pulsas el botón.
+          </p>
+          <div class="actions">
+            <button id="activate-button" class="primary" type="button" disabled>
+              Activar notificaciones
+            </button>
+            <button id="unsubscribe-button" type="button" disabled>
+              Desvincular navegador
+            </button>
+          </div>
+          <p id="vapid-warning" class="message" data-kind="warning" hidden>
+            Falta configurar la clave pública VAPID en <code>src/config.js</code>
+            antes de poder activar las notificaciones.
+          </p>
+        </section>
+
+        <section id="pairing-section" class="card" aria-labelledby="pairing-title" hidden>
+          <h2 id="pairing-title">Vinculación con Debian</h2>
+          <p class="hint">
+            En FBScraper Debian: Configuración → Notificaciones Android (Web Push)
+            → pega este JSON. El QR codifica exactamente el mismo contenido.
+          </p>
+          <div id="qr-container" class="qr" aria-live="polite"></div>
+          <pre id="pairing-json" class="json"></pre>
+          <div class="actions">
+            <button id="copy-button" type="button" disabled>Copiar JSON</button>
+            <button id="download-button" type="button" disabled>Descargar JSON</button>
+            <button id="regenerate-button" type="button" disabled>Regenerar</button>
+            <button id="imported-button" type="button" disabled>Ya lo importé en Debian</button>
+          </div>
+        </section>
+
+        <p class="hint privacy-note">
+          La vinculación es manual. Esta aplicación no envía la suscripción a
+          ningún servidor propio.
         </p>
       </section>
 
-      <section id="pairing-section" class="card" aria-labelledby="pairing-title" hidden>
-        <h2 id="pairing-title">Vinculación con Debian</h2>
-        <p class="hint">
-          En FBScraper Debian: Configuración → Notificaciones Android (Web Push)
-          → pega este JSON. El QR codifica exactamente el mismo contenido.
-        </p>
-        <div id="qr-container" class="qr" aria-live="polite"></div>
-        <pre id="pairing-json" class="json"></pre>
-        <div class="actions">
-          <button id="copy-button" type="button" disabled>Copiar JSON</button>
-          <button id="download-button" type="button" disabled>Descargar JSON</button>
-          <button id="regenerate-button" type="button" disabled>Regenerar</button>
-          <button id="imported-button" type="button" disabled>Ya lo importé en Debian</button>
+      <!-- ---------------------------------------------------------- status -->
+      <section id="view-status" class="view" data-view="status" hidden>
+        <div class="view-header">
+          <button id="status-back" class="back-button" type="button">
+            ← Volver
+          </button>
+          <h2>Estado</h2>
         </div>
-      </section>
 
-      <p id="message" class="message" role="status" hidden></p>
+        <section class="card" aria-labelledby="status-title">
+          <h2 id="status-title" class="visually-hidden">Estado del servicio</h2>
+          <ul class="status-list">
+            <li class="status-item">
+              <span id="status-bullet-support" class="status-bullet" data-kind="muted"></span>
+              <div class="status-copy">
+                <strong>Compatibilidad</strong>
+                <p id="status-support" class="status-value" data-kind="muted">Comprobando…</p>
+                <p id="status-support-detail" class="hint"></p>
+              </div>
+            </li>
+            <li class="status-item">
+              <span id="status-bullet-permission" class="status-bullet" data-kind="muted"></span>
+              <div class="status-copy">
+                <strong>Permisos de notificación</strong>
+                <p id="status-permission" class="status-value" data-kind="muted">Comprobando…</p>
+                <p id="status-permission-detail" class="hint"></p>
+              </div>
+            </li>
+            <li class="status-item">
+              <span id="status-bullet-subscription" class="status-bullet" data-kind="muted"></span>
+              <div class="status-copy">
+                <strong>Suscripción Web Push</strong>
+                <p id="status-subscription" class="status-value" data-kind="muted">Comprobando…</p>
+                <p id="status-subscription-detail" class="hint"></p>
+              </div>
+            </li>
+            <li class="status-item">
+              <span id="status-bullet-linkage" class="status-bullet" data-kind="muted"></span>
+              <div class="status-copy">
+                <strong>Vinculación con Debian</strong>
+                <p id="status-linkage" class="status-value" data-kind="muted">Sin suscripción</p>
+                <p id="status-linkage-detail" class="hint"></p>
+              </div>
+            </li>
+          </ul>
+        </section>
+      </section>
     </main>
 
-    <footer>
-      <p>
-        La vinculación es manual. Esta aplicación no envía la suscripción a
-        ningún servidor propio.
-      </p>
-    </footer>
+    <p id="message" class="message" role="status" hidden></p>
 
     <script src="./src/inbox-core.js"></script>
     <script src="./src/vendor/qrcode.js"></script>

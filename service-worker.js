@@ -77,6 +77,10 @@ function parsePushPayload(raw) {
               : null,
           url: safeHttpUrl(item.url),
           image_url: safeHttpsUrl(item.image_url),
+          title:
+            typeof item.title === "string" && item.title.trim()
+              ? item.title.trim().slice(0, 200)
+              : null,
         }))
         .filter((item) => item.url !== null)
     : [];

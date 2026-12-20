@@ -35,13 +35,69 @@ body {
 }
 
 .app-header {
+  position: sticky;
+  top: 0;
+  z-index: 10;
   display: flex;
   align-items: center;
-  gap: 12px;
-  padding: 18px 16px 10px;
+  gap: 10px;
+  padding: 10px 16px;
   max-width: 720px;
   margin: 0 auto;
+  background: var(--bg);
+  border-bottom: 1px solid var(--border);
 }
+
+.app-identity {
+  flex: 1;
+  min-width: 0;
+}
+
+.header-actions {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+}
+
+.icon-button {
+  width: 44px;
+  height: 44px;
+  min-height: 44px;
+  padding: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  border: none;
+  border-radius: 50%;
+  background: transparent;
+  color: var(--text);
+}
+
+.icon-button:hover:not(:disabled) {
+  background: var(--surface-2);
+}
+
+.status-dot {
+  width: 13px;
+  height: 13px;
+  border-radius: 50%;
+  display: block;
+  background: var(--muted);
+  box-shadow: 0 0 0 2px var(--surface-2);
+}
+
+.status-dot[data-kind="ok"] {
+  background: var(--accent);
+}
+
+.status-dot[data-kind="warning"] {
+  background: var(--warning);
+}
+
+.status-dot[data-kind="error"] {
+  background: var(--error);
+}
+
 
 .app-icon {
   border-radius: 12px;
@@ -122,77 +178,187 @@ main {
   gap: 8px;
 }
 
-.inbox-item {
+.view {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.view-header {
   display: flex;
   align-items: center;
   gap: 10px;
-  padding-top: 8px;
-  border-top: 1px solid var(--border);
 }
 
-.inbox-item:first-child {
-  padding-top: 0;
-  border-top: none;
+.view-header h2 {
+  margin: 0;
 }
 
-.inbox-thumb {
+.back-button {
+  min-height: 40px;
+  padding: 4px 12px;
+  background: transparent;
+  border: 1px solid var(--border);
+}
+
+.listing-card {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--surface-2);
+}
+
+.listing-link {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex: 1;
+  min-width: 0;
+  color: inherit;
+  text-decoration: none;
+  border-radius: 8px;
+}
+
+/* The whole card is clickable except the delete button (above this layer). */
+.listing-link::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: 10px;
+}
+
+.listing-thumb {
   width: 56px;
   height: 56px;
   flex: none;
   border-radius: 8px;
   overflow: hidden;
-  background: var(--surface-2);
+  background: var(--surface);
   display: flex;
   align-items: center;
   justify-content: center;
 }
 
-.inbox-thumb img {
+.listing-thumb img {
   width: 100%;
   height: 100%;
   object-fit: cover;
   display: block;
 }
 
-.inbox-thumb.placeholder {
+.listing-thumb.placeholder {
   border: 1px dashed var(--border);
   color: var(--muted);
   font-weight: 700;
 }
 
-.inbox-content {
-  flex: 1;
+.listing-title {
+  font-weight: 600;
+  overflow-wrap: anywhere;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+
+.listing-delete {
+  position: relative;
+  z-index: 1;
+  width: 44px;
+  height: 44px;
+  min-height: 44px;
+  padding: 0;
+  flex: none;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  border: none;
+  background: transparent;
+  color: var(--error);
+}
+
+.listing-delete:hover:not(:disabled) {
+  background: rgba(224, 93, 93, 0.12);
+}
+
+.inbox-footer {
+  display: flex;
+  justify-content: center;
+}
+
+.danger-button {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  border-color: var(--error);
+  color: var(--error);
+  background: transparent;
+}
+
+.status-list li.status-item {
+  display: flex;
+  align-items: flex-start;
+  justify-content: flex-start;
+  gap: 10px;
+}
+
+.status-bullet {
+  width: 12px;
+  height: 12px;
+  margin-top: 6px;
+  border-radius: 50%;
+  flex: none;
+  background: var(--muted);
+}
+
+.status-bullet[data-kind="ok"] {
+  background: var(--accent);
+}
+
+.status-bullet[data-kind="warning"] {
+  background: var(--warning);
+}
+
+.status-bullet[data-kind="error"] {
+  background: var(--error);
+}
+
+.status-copy {
   min-width: 0;
 }
 
-.inbox-content a {
-  color: var(--text);
-  overflow-wrap: anywhere;
-  font-size: 0.9rem;
-}
-
-.inbox-remove {
-  flex: none;
-  min-height: 36px;
-  padding: 4px 10px;
-}
-
-.status-list li {
-  display: flex;
-  justify-content: space-between;
-  gap: 12px;
-  align-items: baseline;
-}
-
-.status-list span {
-  color: var(--muted);
-  flex: none;
-}
-
-.status-list strong {
-  text-align: right;
+.status-copy strong {
+  display: block;
   font-weight: 600;
-  overflow-wrap: anywhere;
+}
+
+.status-value {
+  margin: 2px 0 0;
+  font-weight: 600;
+}
+
+.status-copy .hint {
+  margin: 2px 0 0;
+}
+
+.visually-hidden {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  white-space: nowrap;
+  border: 0;
+}
+
+.privacy-note {
+  margin-top: 4px;
 }
 
 [data-kind="ok"] {

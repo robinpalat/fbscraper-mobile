@@ -175,6 +175,7 @@ const MULTI_ITEM = JSON.stringify({
       listing_id: 1,
       url: "https://www.facebook.com/marketplace/item/1/",
       image_url: "https://scontent.example.fbcdn.net/1.jpg",
+      title: "Bicicleta",
     },
     {
       listing_id: 2,
@@ -203,7 +204,9 @@ test("several items in one push create independent inbox entries", async () => {
   const first = rows.find((row) => row.id === "listing:1");
   const second = rows.find((row) => row.id === "listing:2");
   assert.equal(first.imageUrl, "https://scontent.example.fbcdn.net/1.jpg");
+  assert.equal(first.title, "Bicicleta");
   assert.equal(second.imageUrl, null);
+  assert.equal(second.title, null);
 });
 
 test("a repeated event never duplicates inbox entries", async () => {

@@ -26,7 +26,11 @@ const state = {
   registration: null,
   subscription: null,
   pairingText: null,
+  route: "home",
+  inboxCount: 0,
 };
+
+const ROUTES = Object.freeze(["home", "settings", "status"]);
 
 let inbox = null;
 try {
@@ -83,46 +87,178 @@ function setImportedFlag(value) {
   }
 }
 
-function updatePermissionStatus() {
-  const permission = permissionState();
-  const labels = {
-    granted: ["Permiso concedido", "ok"],
-    denied: ["Permiso denegado; actívalo en los ajustes del navegador", "error"],
-    default: ["Permiso no solicitado", "muted"],
-    unsupported: ["Notificaciones no compatibles", "error"],
+export function routeFromHash(hash) {
+  const value = String(hash || "")
+    .replace(/^#\/?/, "")
+    .trim();
+  return ROUTES.includes(value) ? value : "home";
+}
+
+function setRoute(route) {
+  const next = ROUTES.includes(route) ? route : "home";
+  state.route = next;
+  for (const name of ROUTES) {
+    const view = byId(`view-${name}`);
+    if (view) view.hidden = name !== next;
+  }
+  const actions = document.querySelector(".header-actions");
+  if (actions) actions.hidden = next !== "home";
+  document.body.dataset.route = next;
+  if (next === "status") renderStatusPage();
+  if (next === "home") refreshInbox();
+}
+
+function navigate(route) {
+  if (route === state.route) return;
+  history.pushState({ fromApp: true, route }, "", `#/${route}`);
+  setRoute(route);
+}
+
+function backToHome() {
+  if (history.state?.fromApp) {
+    history.back();
+    return;
+  }
+  history.replaceState({ fromApp: false, route: "home" }, "", "#/home");
+  setRoute("home");
+}
+
+export function computeGlobalStatus({
+  supported = false,
+  permission = "default",
+  subscribed = false,
+  imported = false,
+  vapidConfigured = false,
+} = {}) {
+  const permissionGranted = permission === "granted";
+  return {
+    ok: Boolean(
+      supported && vapidConfigured && permissionGranted && subscribed && imported
+    ),
+    supported: Boolean(supported),
+    vapidConfigured: Boolean(vapidConfigured),
+    permissionGranted,
+    subscribed: Boolean(subscribed),
+    imported: Boolean(imported),
   };
-  const [text, kind] = labels[permission] ?? labels.default;
-  setStatus("status-permission", text, kind);
+}
+
+function setStatusDetail(id, text) {
+  const element = byId(id);
+  if (element) element.textContent = text;
+}
+
+function setStatusBullet(id, kind) {
+  const element = byId(id);
+  if (element) element.dataset.kind = kind;
+}
+
+function renderStatusPage() {
+  const support = isPushSupported();
+  const permission = permissionState();
+  const subscribed = Boolean(state.subscription);
+  const imported = importedFlag();
+  const vapidConfigured = isVapidConfigured(VAPID_PUBLIC_KEY);
+
+  if (support.supported) {
+    setStatus("status-support", "Compatible", "ok");
+    setStatusDetail("status-support-detail", "");
+  } else {
+    setStatus("status-support", "No compatible", "error");
+    setStatusDetail(
+      "status-support-detail",
+      `Falta: ${support.missing.join(", ")}.`
+    );
+  }
+  setStatusBullet(
+    "status-bullet-support",
+    support.supported ? "ok" : "error"
+  );
+
+  const permissionLabels = {
+    granted: ["Concedido", "ok", ""],
+    denied: [
+      "Denegado",
+      "error",
+      "Actívalo en los ajustes del navegador Android.",
+    ],
+    default: [
+      "No solicitado",
+      "warning",
+      "Actívalo desde Configuración pulsando «Activar notificaciones».",
+    ],
+    unsupported: ["No compatible", "error", ""],
+  };
+  const [permissionText, permissionKind, permissionDetail] =
+    permissionLabels[permission] ?? permissionLabels.default;
+  setStatus("status-permission", permissionText, permissionKind);
+  setStatusDetail("status-permission-detail", permissionDetail);
+  setStatusBullet("status-bullet-permission", permissionKind);
+
+  if (subscribed) {
+    setStatus("status-subscription", "Activa en este navegador", "ok");
+    setStatusDetail("status-subscription-detail", "");
+    setStatusBullet("status-bullet-subscription", "ok");
+  } else {
+    setStatus("status-subscription", "Sin suscripción", "warning");
+    setStatusDetail(
+      "status-subscription-detail",
+      vapidConfigured
+        ? "Actívala desde Configuración."
+        : "Falta la clave pública VAPID en la configuración."
+    );
+    setStatusBullet("status-bullet-subscription", "warning");
+  }
+
+  if (!subscribed) {
+    setStatus("status-linkage", "Sin suscripción", "muted");
+    setStatusDetail(
+      "status-linkage-detail",
+      "Primero crea la suscripción Web Push."
+    );
+    setStatusBullet("status-bullet-linkage", "muted");
+  } else if (imported) {
+    setStatus("status-linkage", "Importación confirmada manualmente", "ok");
+    setStatusDetail(
+      "status-linkage-detail",
+      "No verificada: depende de que Debian la haya importado."
+    );
+    setStatusBullet("status-bullet-linkage", "ok");
+  } else {
+    setStatus("status-linkage", "Pendiente de importar en Debian", "warning");
+    setStatusDetail(
+      "status-linkage-detail",
+      "Copia el JSON y vincúlalo en FBScraper Debian."
+    );
+    setStatusBullet("status-bullet-linkage", "warning");
+  }
+
+  const global = computeGlobalStatus({
+    supported: support.supported,
+    permission,
+    subscribed,
+    imported,
+    vapidConfigured,
+  });
+  const dot = byId("status-dot");
+  if (dot) dot.dataset.kind = global.ok ? "ok" : "error";
+  byId("status-button")?.setAttribute(
+    "aria-label",
+    global.ok ? "Estado: todo correcto" : "Estado: hay requisitos pendientes"
+  );
+}
+
+// Compatibility wrappers: existing call sites only need a status refresh.
+function updatePermissionStatus() {
+  renderStatusPage();
 }
 
 function updateLinkageStatus() {
-  if (!state.subscription) {
-    setStatus("status-linkage", "Sin suscripción", "muted");
-    return;
-  }
-  if (importedFlag()) {
-    setStatus(
-      "status-linkage",
-      "Importación confirmada manualmente en Debian (no verificada)",
-      "ok"
-    );
-  } else {
-    setStatus(
-      "status-linkage",
-      "Pendiente de importar en FBScraper Debian",
-      "warning"
-    );
-  }
+  renderStatusPage();
 }
 
 function updateSubscriptionStatus() {
-  setStatus(
-    "status-subscription",
-    state.subscription
-      ? "Suscripción Web Push activa en este navegador"
-      : "Sin suscripción Web Push",
-    state.subscription ? "ok" : "muted"
-  );
+  renderStatusPage();
 }
 
 function updateButtons() {
@@ -300,80 +436,103 @@ export function registerInboxRefresh(windowTarget, documentTarget, refresh) {
   };
 }
 
-function inboxPlaceholder() {
+const TRASH_ICON =
+  '<svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true">' +
+  '<path fill="currentColor" d="M6 19c0 1.1.9 2 2 2h8c1.1 0 2-.9 2-2V7H6v12zM19 4h-3.5l-1-1h-5l-1 1H5v2h14V4z"/>' +
+  "</svg>";
+
+export function listingTitle(record) {
+  const title =
+    typeof record?.title === "string" ? record.title.trim() : "";
+  // The URL is never used as a title.
+  return title || "Publicación sin título";
+}
+
+function boxPlaceholder() {
   const placeholder = document.createElement("div");
-  placeholder.className = "inbox-thumb placeholder";
+  placeholder.className = "listing-thumb placeholder";
   placeholder.setAttribute("aria-hidden", "true");
   placeholder.textContent = "?";
   return placeholder;
 }
 
+function listingThumbnail(record) {
+  if (!record.imageUrl) return boxPlaceholder();
+  const container = document.createElement("div");
+  container.className = "listing-thumb";
+  const image = document.createElement("img");
+  image.src = record.imageUrl;
+  image.alt = "";
+  image.loading = "lazy";
+  image.decoding = "async";
+  image.referrerPolicy = "no-referrer";
+  image.addEventListener("error", () => container.replaceWith(boxPlaceholder()), {
+    once: true,
+  });
+  container.append(image);
+  return container;
+}
+
+function createListingCard(record) {
+  const item = document.createElement("li");
+  item.className = "listing-card";
+  const title = listingTitle(record);
+
+  const attributes = listingLinkAttributes(record.url);
+  const link = document.createElement("a");
+  link.className = "listing-link";
+  link.setAttribute("aria-label", `Abrir publicación: ${title}`);
+  if (attributes) {
+    link.href = attributes.href;
+    link.target = attributes.target;
+    link.rel = attributes.rel;
+  } else {
+    link.setAttribute("aria-disabled", "true");
+  }
+
+  const titleElement = document.createElement("span");
+  titleElement.className = "listing-title";
+  titleElement.textContent = title;
+  link.append(listingThumbnail(record), titleElement);
+
+  const remove = document.createElement("button");
+  remove.type = "button";
+  remove.className = "listing-delete";
+  remove.setAttribute("aria-label", "Eliminar publicación");
+  remove.title = "Eliminar publicación";
+  remove.innerHTML = TRASH_ICON;
+  remove.addEventListener("click", async (event) => {
+    event.preventDefault();
+    event.stopPropagation();
+    try {
+      await inbox?.remove(record.id);
+      await refreshInbox();
+    } catch {
+      showMessage("No se pudo eliminar la publicación.", "error");
+    }
+  });
+
+  item.append(link, remove);
+  return item;
+}
+
 function renderInbox(rows) {
   const list = byId("inbox-list");
   list.replaceChildren();
+  state.inboxCount = rows.length;
   byId("inbox-count").textContent = String(rows.length);
   byId("inbox-empty").hidden = rows.length > 0;
   byId("inbox-empty").textContent = "No hay publicaciones guardadas.";
-
+  const clearButton = byId("clear-inbox-button");
+  if (clearButton) clearButton.hidden = rows.length === 0;
   for (const record of rows) {
-    const item = document.createElement("li");
-    item.className = "inbox-item";
-
-    let thumbnail;
-    if (record.imageUrl) {
-      thumbnail = document.createElement("div");
-      thumbnail.className = "inbox-thumb";
-      const image = document.createElement("img");
-      image.src = record.imageUrl;
-      image.alt = "";
-      image.loading = "lazy";
-      image.decoding = "async";
-      image.referrerPolicy = "no-referrer";
-      image.addEventListener(
-        "error",
-        () => thumbnail.replaceWith(inboxPlaceholder()),
-        { once: true }
-      );
-      thumbnail.append(image);
-    } else {
-      thumbnail = inboxPlaceholder();
-    }
-
-    const content = document.createElement("div");
-    content.className = "inbox-content";
-    const attributes = listingLinkAttributes(record.url);
-    const link = document.createElement("a");
-    link.textContent = record.url;
-    if (attributes) {
-      link.href = attributes.href;
-      link.target = attributes.target;
-      link.rel = attributes.rel;
-    } else {
-      link.setAttribute("aria-disabled", "true");
-    }
-    content.append(link);
-
-    const remove = document.createElement("button");
-    remove.type = "button";
-    remove.className = "inbox-remove";
-    remove.textContent = "Eliminar";
-    remove.setAttribute("aria-label", `Eliminar ${record.url}`);
-    remove.addEventListener("click", async () => {
-      try {
-        await inbox?.remove(record.id);
-        await refreshInbox();
-      } catch {
-        showMessage("No se pudo eliminar la publicación.", "error");
-      }
-    });
-
-    item.append(thumbnail, content, remove);
-    list.append(item);
+    list.append(createListingCard(record));
   }
 }
 
 async function refreshInbox() {
   if (inbox === null) {
+    byId("inbox-empty").hidden = false;
     byId("inbox-empty").textContent =
       "IndexedDB no está disponible; la bandeja no puede mostrarse.";
     return;
@@ -386,19 +545,58 @@ async function refreshInbox() {
   }
 }
 
+export async function clearInboxIfConfirmed(inboxApi, confirmFn, count) {
+  if (!inboxApi || !count) return false;
+  const message =
+    `¿Eliminar las ${count} publicaciones guardadas? ` +
+    "No se eliminará la suscripción ni la configuración del dispositivo.";
+  if (typeof confirmFn === "function" && !confirmFn(message)) {
+    return false;
+  }
+  await inboxApi.clear();
+  return true;
+}
+
+async function clearAllListings() {
+  if (inbox === null) {
+    showMessage("La bandeja no está disponible.", "error");
+    return;
+  }
+  const confirmed = await clearInboxIfConfirmed(
+    inbox,
+    window.confirm,
+    state.inboxCount
+  );
+  if (!confirmed) return;
+  await refreshInbox();
+  showMessage("Todas las publicaciones fueron eliminadas.", "ok");
+}
+
 async function init() {
   const support = isPushSupported();
-  setStatus(
-    "status-support",
-    support.supported
-      ? "Navegador compatible"
-      : `No compatible: falta ${support.missing.join(", ")}`,
-    support.supported ? "ok" : "error"
+  const initialRoute = routeFromHash(location.hash);
+  history.replaceState(
+    { fromApp: false, route: initialRoute },
+    "",
+    `#/${initialRoute}`
   );
-  updatePermissionStatus();
+  setRoute(initialRoute);
 
-  registerInboxRefresh(window, document, refreshInbox);
+  registerInboxRefresh(window, document, () => {
+    refreshInbox();
+    renderStatusPage();
+  });
   refreshInbox();
+  renderStatusPage();
+
+  window.addEventListener("popstate", () => {
+    setRoute(routeFromHash(location.hash));
+  });
+  byId("settings-button").addEventListener("click", () => navigate("settings"));
+  byId("status-button").addEventListener("click", () => navigate("status"));
+  byId("settings-back").addEventListener("click", backToHome);
+  byId("status-back").addEventListener("click", backToHome);
+  byId("clear-inbox-button").addEventListener("click", clearAllListings);
 
   const vapidReady = isVapidConfigured(VAPID_PUBLIC_KEY);
   byId("vapid-warning").hidden = vapidReady;

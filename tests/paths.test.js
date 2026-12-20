@@ -37,6 +37,42 @@ test("manifest is scoped to its own directory for GitHub Pages", () => {
   }
 });
 
+test("home shows only the inbox; settings and status keep the rest", () => {
+  const html = read("index.html");
+  const settingsAt = html.indexOf('id="view-settings"');
+  const statusAt = html.indexOf('id="view-status"');
+  const home = html.slice(html.indexOf('id="view-home"'), settingsAt);
+  const settings = html.slice(settingsAt, statusAt);
+  const status = html.slice(statusAt);
+
+  assert.match(home, /id="inbox-title"/);
+  for (const id of [
+    "status-title",
+    "device-title",
+    "notifications-title",
+    "pairing-title",
+  ]) {
+    assert.doesNotMatch(home, new RegExp(`id="${id}"`));
+  }
+
+  for (const id of ["device-title", "notifications-title", "pairing-title"]) {
+    assert.match(settings, new RegExp(`id="${id}"`));
+  }
+
+  for (const id of [
+    "status-support",
+    "status-permission",
+    "status-subscription",
+    "status-linkage",
+  ]) {
+    assert.match(status, new RegExp(`id="${id}"`));
+  }
+
+  assert.match(html, /id="settings-button"/);
+  assert.match(html, /id="status-button"/);
+  assert.match(html, /id="clear-inbox-button"/);
+});
+
 test("every local asset referenced by index.html exists", () => {
   const html = read("index.html");
   const references = [

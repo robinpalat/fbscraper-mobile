@@ -31,6 +31,7 @@ test("persists URL, image reference and reception date in IndexedDB", async () =
     id: "listing:101",
     url: `${FACEBOOK}101`,
     imageUrl: "https://scontent.example.fbcdn.net/image.jpg",
+    title: null,
     receivedAt: 1000,
   });
 });
@@ -67,6 +68,34 @@ test("duplicates are rejected by listing id and by normalized URL", async () => 
     { saved: false, reason: "duplicate", id: "listing:1" }
   );
   assert.equal((await inbox.list()).length, 1);
+});
+
+test("titles are stored when present and old records stay compatible", async () => {
+  const inbox = indexedInbox();
+
+  await inbox.save({
+    listingId: 103,
+    url: `${FACEBOOK}103/`,
+    title: "Bicicleta usada",
+  });
+  await inbox.save({ listingId: 104, url: `${FACEBOOK}104/` });
+
+  const rows = await inbox.list();
+  const withTitle = rows.find((row) => row.id === "listing:103");
+  const withoutTitle = rows.find((row) => row.id === "listing:104");
+  assert.equal(withTitle.title, "Bicicleta usada");
+  assert.equal(withoutTitle.title, null);
+});
+
+test("clearing the inbox deletes every listing but nothing else", async () => {
+  const inbox = indexedInbox();
+  await inbox.save({ listingId: 201, url: `${FACEBOOK}201/` });
+  await inbox.save({ listingId: 202, url: `${FACEBOOK}202/` });
+
+  const deleted = await inbox.clear();
+
+  assert.equal(deleted, 2);
+  assert.equal((await inbox.list()).length, 0);
 });
 
 test("individual deletion leaves the other entries untouched", async () => {

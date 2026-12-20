@@ -12,6 +12,7 @@
   const DB_VERSION = 1;
   const STORE = "listings";
   const MAX_IMAGE_URL_LENGTH = 2048;
+  const MAX_TITLE_LENGTH = 200;
   const FACEBOOK_HOSTS = Object.freeze(["facebook.com", "fb.com", "fb.watch"]);
 
   function isFacebookHost(hostname) {
@@ -51,6 +52,16 @@
     }
     if (url.protocol !== "https:") return null;
     if (!url.hostname || url.username || url.password) return null;
+    return text;
+  }
+
+  function normalizeTitle(raw) {
+    if (typeof raw !== "string") return null;
+    const text = raw.trim();
+    if (!text || text.length > MAX_TITLE_LENGTH) return null;
+    if (Array.from(text).some((character) => character.charCodeAt(0) < 32)) {
+      return null;
+    }
     return text;
   }
 
@@ -113,6 +124,12 @@
         byId.delete(id);
         byUrl.delete(record.url);
         return true;
+      },
+      async clear() {
+        const deleted = byId.size;
+        byId.clear();
+        byUrl.clear();
+        return deleted;
       },
     };
   }
@@ -249,11 +266,32 @@
           };
         });
       },
+      async clear() {
+        const database = await open();
+        return new Promise((resolve, reject) => {
+          const transaction = database.transaction(STORE, "readwrite");
+          const store = transaction.objectStore(STORE);
+          let deleted = 0;
+          const count = store.count();
+          count.onsuccess = () => {
+            deleted = count.result ?? 0;
+          };
+          store.clear();
+          transaction.oncomplete = () => {
+            database.close();
+            resolve(deleted);
+          };
+          transaction.onabort = () => {
+            database.close();
+            reject(transaction.error);
+          };
+        });
+      },
     };
   }
 
   function createInbox(backend) {
-    async function save({ listingId, url, imageUrl, receivedAt } = {}) {
+    async function save({ listingId, url, imageUrl, title, receivedAt } = {}) {
       const canonical = normalizeFacebookUrl(url);
       if (!canonical) {
         return { saved: false, reason: "invalid-url" };
@@ -268,6 +306,7 @@
         id,
         url: canonical,
         imageUrl: normalizeImageUrl(imageUrl),
+        title: normalizeTitle(title),
         receivedAt: Number.isFinite(receivedAt) ? receivedAt : Date.now(),
       };
       return backend.add(record);
@@ -282,6 +321,7 @@
               listingId: item.listing_id,
               url: item.url,
               imageUrl: item.image_url,
+              title: item.title,
             })
           );
         } catch {
@@ -302,6 +342,7 @@
       savePayload,
       list,
       remove: (id) => backend.remove(id),
+      clear: () => backend.clear(),
       get: (id) => backend.get(id),
     };
   }
@@ -311,6 +352,7 @@
     FACEBOOK_HOSTS,
     normalizeFacebookUrl,
     normalizeImageUrl,
+    normalizeTitle,
     stableListingId,
     itemsFromPayload,
     createMemoryBackend,
