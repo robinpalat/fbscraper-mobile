@@ -12,6 +12,7 @@ import {
   permissionState,
   registerServiceWorker,
   requestNotificationPermission,
+  setupServiceWorkerUpdates,
   subscribeToPush,
   unsubscribeFromPush,
   withTimeout,
@@ -28,7 +29,10 @@ const state = {
   pairingText: null,
   route: "home",
   inboxCount: 0,
+  busy: false,
 };
+
+let serviceWorkerUpdates = null;
 
 const ROUTES = Object.freeze(["home", "settings", "status"]);
 
@@ -314,42 +318,58 @@ function renderPairing() {
   updateButtons();
 }
 
-async function activate() {
-  showMessage("");
-  if (!isVapidConfigured(VAPID_PUBLIC_KEY)) {
-    showMessage(
-      "Falta configurar la clave pública VAPID en src/config.js.",
-      "error"
-    );
-    return;
-  }
+async function withBusy(operation) {
+  state.busy = true;
   try {
-    const permission = await requestNotificationPermission();
-    updatePermissionStatus();
-    if (permission !== "granted") {
+    return await operation();
+  } finally {
+    state.busy = false;
+    // A Service Worker update that arrived meanwhile reloads only now.
+    serviceWorkerUpdates?.flush();
+  }
+}
+
+async function activate() {
+  await withBusy(async () => {
+    showMessage("");
+    if (!isVapidConfigured(VAPID_PUBLIC_KEY)) {
       showMessage(
-        "Sin permiso de notificaciones no se puede crear la suscripción.",
+        "Falta configurar la clave pública VAPID en src/config.js.",
         "error"
       );
       return;
     }
-    state.registration =
-      state.registration ??
-      (await withTimeout(registerServiceWorker(), 10000, null));
-    if (!state.registration) {
-      throw new Error("El Service Worker no respondió a tiempo.");
+    try {
+      const permission = await requestNotificationPermission();
+      updatePermissionStatus();
+      if (permission !== "granted") {
+        showMessage(
+          "Sin permiso de notificaciones no se puede crear la suscripción.",
+          "error"
+        );
+        return;
+      }
+      state.registration =
+        state.registration ??
+        (await withTimeout(registerServiceWorker(), 10000, null));
+      if (!state.registration) {
+        throw new Error("El Service Worker no respondió a tiempo.");
+      }
+      state.subscription = await subscribeToPush(state.registration);
+      setImportedFlag(false);
+      updateSubscriptionStatus();
+      renderPairing();
+      showMessage(
+        "Suscripción creada. Importa el JSON en FBScraper Debian para vincularla.",
+        "ok"
+      );
+    } catch (error) {
+      showMessage(
+        error?.message || "No se pudo crear la suscripción.",
+        "error"
+      );
     }
-    state.subscription = await subscribeToPush(state.registration);
-    setImportedFlag(false);
-    updateSubscriptionStatus();
-    renderPairing();
-    showMessage(
-      "Suscripción creada. Importa el JSON en FBScraper Debian para vincularla.",
-      "ok"
-    );
-  } catch (error) {
-    showMessage(error?.message || "No se pudo crear la suscripción.", "error");
-  }
+  });
 }
 
 async function unsubscribe() {
@@ -358,21 +378,23 @@ async function unsubscribe() {
       ? window.confirm("¿Desvincular este navegador de FBScraper?")
       : true;
   if (!proceed) return;
-  try {
-    await unsubscribeFromPush(state.registration);
-    state.subscription = null;
-    state.pairingText = null;
-    setImportedFlag(false);
-    byId("pairing-section").hidden = true;
-    byId("pairing-json").textContent = "";
-    byId("qr-container").replaceChildren();
-    updateSubscriptionStatus();
-    updateLinkageStatus();
-    updateButtons();
-    showMessage("Suscripción eliminada de este navegador.", "ok");
-  } catch (error) {
-    showMessage(error?.message || "No se pudo desvincular.", "error");
-  }
+  await withBusy(async () => {
+    try {
+      await unsubscribeFromPush(state.registration);
+      state.subscription = null;
+      state.pairingText = null;
+      setImportedFlag(false);
+      byId("pairing-section").hidden = true;
+      byId("pairing-json").textContent = "";
+      byId("qr-container").replaceChildren();
+      updateSubscriptionStatus();
+      updateLinkageStatus();
+      updateButtons();
+      showMessage("Suscripción eliminada de este navegador.", "ok");
+    } catch (error) {
+      showMessage(error?.message || "No se pudo desvincular.", "error");
+    }
+  });
 }
 
 async function copyPairing() {
@@ -433,6 +455,46 @@ export function registerInboxRefresh(windowTarget, documentTarget, refresh) {
     windowTarget.removeEventListener("focus", onFocus);
     windowTarget.removeEventListener("pageshow", onFocus);
     documentTarget.removeEventListener("visibilitychange", onVisibility);
+  };
+}
+
+export function registerServiceWorkerMessages(container, onInboxUpdated) {
+  if (
+    !container?.addEventListener ||
+    !container?.removeEventListener ||
+    typeof onInboxUpdated !== "function"
+  ) {
+    return () => {};
+  }
+  const onMessage = (event) => {
+    const data = event?.data;
+    if (data === "inbox-updated" || data?.type === "inbox-updated") {
+      onInboxUpdated();
+    }
+  };
+  container.addEventListener("message", onMessage);
+  return () => container.removeEventListener("message", onMessage);
+}
+
+// Serializes inbox reads: a request made while one is running is coalesced
+// into a single extra read instead of opening a second transaction.
+export function createInboxRefresher(read, render) {
+  let running = null;
+  let queued = false;
+  return function refresh() {
+    if (running) {
+      queued = true;
+      return running;
+    }
+    running = (async () => {
+      do {
+        queued = false;
+        render(await read());
+      } while (queued);
+    })().finally(() => {
+      running = null;
+    });
+    return running;
   };
 }
 
@@ -530,6 +592,11 @@ function renderInbox(rows) {
   }
 }
 
+const refreshInboxData = createInboxRefresher(
+  () => inbox.list(),
+  (rows) => renderInbox(rows)
+);
+
 async function refreshInbox() {
   if (inbox === null) {
     byId("inbox-empty").hidden = false;
@@ -538,7 +605,7 @@ async function refreshInbox() {
     return;
   }
   try {
-    renderInbox(await inbox.list());
+    await refreshInboxData();
   } catch {
     byId("inbox-empty").hidden = false;
     byId("inbox-empty").textContent = "No se pudo leer la bandeja.";
@@ -586,6 +653,10 @@ async function init() {
     refreshInbox();
     renderStatusPage();
   });
+  registerServiceWorkerMessages(
+    globalThis.navigator?.serviceWorker,
+    () => refreshInbox()
+  );
   refreshInbox();
   renderStatusPage();
 
@@ -635,6 +706,10 @@ async function init() {
     registerServiceWorker()
       .then((registration) => {
         state.registration = registration;
+        serviceWorkerUpdates = setupServiceWorkerUpdates({
+          registration,
+          isBusy: () => state.busy,
+        });
         return getSubscription(registration).catch(() => null);
       })
       .then((subscription) => {

@@ -207,25 +207,96 @@ async function markOnce(store, eventId) {
   return Boolean(await store.addIfAbsent(eventId));
 }
 
+function persistInbox(inbox, parsed) {
+  if (!inbox || typeof inbox.savePayload !== "function") {
+    return Promise.resolve([]);
+  }
+  try {
+    const payload = parsed.items.length
+      ? { items: parsed.items }
+      : { url: parsed.url, listing_ids: parsed.listingIds };
+    // The write starts before deduplication on purpose: the caller still
+    // awaits it inside waitUntil, but it never delays the notification.
+    return Promise.resolve(inbox.savePayload(payload)).catch(() => [
+      { saved: false, reason: "error" },
+    ]);
+  } catch {
+    return Promise.resolve([{ saved: false, reason: "error" }]);
+  }
+}
+
 async function handlePushData(raw, store, inbox) {
   const parsed = parsePushPayload(raw);
-  let inboxResults = [];
-  if (inbox) {
+  const persisted = persistInbox(inbox, parsed);
+  let first = true;
+  try {
+    first = await markOnce(store, parsed.eventId);
+  } catch {
+    // Deduplication is best effort: never lose the notification or the write.
+    first = true;
+  }
+  return {
+    shown: first,
+    parsed,
+    title: first ? parsed.title : undefined,
+    reason: first ? null : "duplicate",
+    // Promise of the inbox results: the notification does not wait for it.
+    inbox: persisted,
+  };
+}
+
+async function notifyInboxUpdated(
+  clientsApi,
+  message = { type: "inbox-updated" }
+) {
+  if (!clientsApi || typeof clientsApi.matchAll !== "function") return 0;
+  let windows = [];
+  try {
+    windows = await clientsApi.matchAll({
+      type: "window",
+      includeUncontrolled: true,
+    });
+  } catch {
+    return 0;
+  }
+  let sent = 0;
+  for (const client of windows) {
+    if (typeof client?.postMessage !== "function") continue;
     try {
-      inboxResults = await inbox.savePayload(
-        parsed.items.length
-          ? { items: parsed.items }
-          : { url: parsed.url, listing_ids: parsed.listingIds }
-      );
+      client.postMessage(message);
+      sent += 1;
     } catch {
-      inboxResults = [{ saved: false, reason: "error" }];
+      // A closed window must not break the notification flow.
     }
   }
-  const first = await markOnce(store, parsed.eventId);
-  if (!first) {
-    return { shown: false, reason: "duplicate", parsed, inbox: inboxResults };
+  return sent;
+}
+
+async function processPush(
+  raw,
+  { store, inbox, clientsApi, showNotification } = {}
+) {
+  const result = await handlePushData(raw, store, inbox);
+  if (result.shown && typeof showNotification === "function") {
+    try {
+      await showNotification(result.title, result.parsed);
+    } catch {
+      // The notification is best effort; persistence continues below.
+    }
   }
-  return { shown: true, parsed, title: parsed.title, inbox: inboxResults };
+  let inboxResults = [];
+  try {
+    inboxResults = await result.inbox;
+  } catch {
+    inboxResults = [];
+  }
+  if (
+    Array.isArray(inboxResults) &&
+    inboxResults.some((entry) => entry && entry.saved)
+  ) {
+    await notifyInboxUpdated(clientsApi);
+  }
+  return { ...result, inboxResults };
 }
 
 function clickTarget(scope) {
@@ -294,22 +365,22 @@ if (typeof self !== "undefined" && self.addEventListener) {
           } catch {
             raw = null; // Invalid payload: show the generic notification.
           }
-          const result = await handlePushData(
-            raw,
-            createDedupeStore(),
-            createInboxIfPossible()
-          );
+          const result = await processPush(raw, {
+            store: createDedupeStore(),
+            inbox: createInboxIfPossible(),
+            clientsApi: self.clients,
+            showNotification: (title, parsed) =>
+              self.registration.showNotification(
+                title,
+                notificationOptions(parsed, self.registration.scope)
+              ),
+          });
           if (!result.parsed.valid) {
             // Never log the payload: it may contain the listing or the event.
             console.warn(
               "FBScraper push: payload inválido o sin event_id; no se deduplica."
             );
           }
-          if (!result.shown) return;
-          await self.registration.showNotification(
-            result.title,
-            notificationOptions(result.parsed, self.registration.scope)
-          );
         } catch {
           // A push must never crash or block the Service Worker.
         }

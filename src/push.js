@@ -48,7 +48,91 @@ export async function registerServiceWorker(
   if (!container?.register) {
     throw new Error("Este navegador no soporta Service Workers.");
   }
-  return container.register(url, { scope });
+  // updateViaCache: "none" keeps GitHub Pages from serving a stale
+  // service-worker.js (or its importScripts() dependencies) for up to ten
+  // minutes after a deployment.
+  return container.register(url, { scope, updateViaCache: "none" });
+}
+
+export function setupServiceWorkerUpdates({
+  registration = null,
+  windowTarget = globalThis.window,
+  documentTarget = globalThis.document,
+  serviceWorker = globalThis.navigator?.serviceWorker,
+  isBusy = () => false,
+  reload = () => globalThis.location?.reload?.(),
+  onControllerChange = null,
+} = {}) {
+  let disposed = false;
+  let reloadScheduled = false;
+  let reloadPending = false;
+  // clients.claim() also fires controllerchange on the very first install;
+  // reloading then would be pointless.
+  const hadController = Boolean(serviceWorker?.controller);
+
+  const update = () => {
+    if (disposed || isBusy()) return;
+    if (typeof registration?.update !== "function") return;
+    try {
+      Promise.resolve(registration.update()).catch(() => {});
+    } catch {
+      // A failed check is retried on the next focus/visibility event.
+    }
+  };
+
+  const runReload = () => {
+    if (disposed || reloadScheduled) return;
+    reloadScheduled = true;
+    reloadPending = false;
+    try {
+      onControllerChange?.();
+    } finally {
+      reload();
+    }
+  };
+
+  const onControllerChangeEvent = () => {
+    if (!hadController) return;
+    // Never interrupt an operation in progress (subscribe, unsubscribe...).
+    if (isBusy()) {
+      reloadPending = true;
+      return;
+    }
+    runReload();
+  };
+
+  const onVisibilityChange = () => {
+    if (!documentTarget?.hidden) update();
+  };
+
+  const onFocus = () => update();
+
+  update();
+  windowTarget?.addEventListener?.("focus", onFocus);
+  documentTarget?.addEventListener?.("visibilitychange", onVisibilityChange);
+  serviceWorker?.addEventListener?.(
+    "controllerchange",
+    onControllerChangeEvent
+  );
+
+  return {
+    update,
+    flush() {
+      if (reloadPending) runReload();
+    },
+    dispose() {
+      disposed = true;
+      windowTarget?.removeEventListener?.("focus", onFocus);
+      documentTarget?.removeEventListener?.(
+        "visibilitychange",
+        onVisibilityChange
+      );
+      serviceWorker?.removeEventListener?.(
+        "controllerchange",
+        onControllerChangeEvent
+      );
+    },
+  };
 }
 
 export async function subscribeToPush(

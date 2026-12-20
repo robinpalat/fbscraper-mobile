@@ -5,9 +5,11 @@ import "../src/inbox-core.js";
 import {
   clearInboxIfConfirmed,
   computeGlobalStatus,
+  createInboxRefresher,
   listingLinkAttributes,
   listingTitle,
   registerInboxRefresh,
+  registerServiceWorkerMessages,
   routeFromHash,
 } from "../src/app.js";
 
@@ -21,8 +23,8 @@ function fakeTarget(extra = {}) {
     removeEventListener(type, callback) {
       if (listeners.get(type) === callback) listeners.delete(type);
     },
-    emit(type) {
-      listeners.get(type)?.();
+    emit(type, ...args) {
+      listeners.get(type)?.(...args);
     },
     has(type) {
       return listeners.has(type);
@@ -123,4 +125,51 @@ test("the inbox refreshes on focus, pageshow and visible changes", () => {
   assert.equal(documentTarget.has("visibilitychange"), false);
   windowTarget.emit("focus");
   assert.equal(refreshes, 3);
+});
+
+test("inbox-updated messages from the Service Worker refresh the inbox", () => {
+  const serviceWorker = fakeTarget();
+  let refreshes = 0;
+
+  const unbind = registerServiceWorkerMessages(serviceWorker, () => {
+    refreshes += 1;
+  });
+
+  serviceWorker.emit("message", { data: { type: "inbox-updated" } });
+  serviceWorker.emit("message", { data: "inbox-updated" });
+  serviceWorker.emit("message", { data: { type: "other" } });
+  serviceWorker.emit("message", {});
+  assert.equal(refreshes, 2);
+
+  unbind();
+  serviceWorker.emit("message", { data: { type: "inbox-updated" } });
+  assert.equal(refreshes, 2);
+});
+
+test("inbox reads are serialized and a concurrent request is not lost", async () => {
+  const resolvers = [];
+  const rendered = [];
+  let reads = 0;
+  const refresh = createInboxRefresher(
+    () =>
+      new Promise((resolve) => {
+        reads += 1;
+        resolvers.push(resolve);
+      }),
+    (rows) => rendered.push(rows)
+  );
+
+  const first = refresh();
+  const second = refresh();
+  assert.equal(first, second, "concurrent refreshes share one read");
+  assert.equal(reads, 1);
+
+  resolvers.shift()(["one"]);
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(reads, 2, "the queued request runs after the first read");
+  assert.deepEqual(rendered, [["one"]]);
+
+  resolvers.shift()(["two"]);
+  await first;
+  assert.deepEqual(rendered, [["one"], ["two"]]);
 });

@@ -195,6 +195,7 @@ test("several items in one push create independent inbox entries", async () => {
   );
 
   assert.equal(result.shown, true);
+  await result.inbox;
   const rows = await inbox.list();
   assert.equal(rows.length, 2);
   assert.equal(
@@ -214,8 +215,10 @@ test("a repeated event never duplicates inbox entries", async () => {
   const inbox = memoryInbox(sw);
   const store = sw.createMemoryStore();
 
-  await sw.handlePushData(MULTI_ITEM, store, inbox);
+  const first = await sw.handlePushData(MULTI_ITEM, store, inbox);
+  await first.inbox;
   const second = await sw.handlePushData(MULTI_ITEM, store, inbox);
+  await second.inbox;
 
   assert.equal(second.shown, false);
   assert.equal((await inbox.list()).length, 2);
@@ -234,7 +237,12 @@ test("an invalid image does not lose the publication", async () => {
     ],
   });
 
-  await sw.handlePushData(payload, sw.createMemoryStore(), inbox);
+  const result = await sw.handlePushData(
+    payload,
+    sw.createMemoryStore(),
+    inbox
+  );
+  await result.inbox;
 
   const rows = await inbox.list();
   assert.equal(rows.length, 1);
@@ -261,6 +269,7 @@ test("an invalid publication URL is not stored but the notification is shown", a
   );
 
   assert.equal(result.shown, true);
+  await result.inbox;
   assert.equal((await inbox.list()).length, 0);
 });
 
@@ -273,7 +282,12 @@ test("legacy payloads still create one inbox entry", async () => {
     listing_ids: [11],
   });
 
-  await sw.handlePushData(payload, sw.createMemoryStore(), inbox);
+  const result = await sw.handlePushData(
+    payload,
+    sw.createMemoryStore(),
+    inbox
+  );
+  await result.inbox;
 
   const rows = await inbox.list();
   assert.equal(rows.length, 1);
@@ -306,3 +320,146 @@ test("notification click opens a valid Facebook URL or the PWA", async () => {
   assert.equal(opened[1], scope);
 });
 
+test("the notification is shown before a slow inbox write finishes", async () => {
+  const sw = loadServiceWorker();
+  let release;
+  const inbox = {
+    savePayload: () =>
+      new Promise((resolve) => {
+        release = resolve;
+      }),
+  };
+  const shown = [];
+  const pending = sw.processPush(MULTI_ITEM, {
+    store: sw.createMemoryStore(),
+    inbox,
+    clientsApi: { matchAll: async () => [] },
+    showNotification: async (title) => {
+      shown.push(title);
+    },
+  });
+
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.deepEqual(shown, ["2 anuncios nuevos"]);
+
+  release([{ saved: true }]);
+  const result = await pending;
+  assert.equal(result.inboxResults[0].saved, true);
+});
+
+test("inbox-updated is posted only after the write completes", async () => {
+  const sw = loadServiceWorker();
+  let release;
+  const inbox = {
+    savePayload: () =>
+      new Promise((resolve) => {
+        release = resolve;
+      }),
+  };
+  const messages = [];
+  const clients = {
+    matchAll: async () => [
+      { postMessage: (message) => messages.push(message) },
+    ],
+  };
+  const pending = sw.processPush(MULTI_ITEM, {
+    store: sw.createMemoryStore(),
+    inbox,
+    clientsApi: clients,
+    showNotification: async () => {},
+  });
+
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.deepEqual(messages, []);
+
+  release([{ saved: true }]);
+  await pending;
+  assert.equal(messages.length, 1);
+  assert.equal(messages[0].type, "inbox-updated");
+});
+
+test("no inbox-updated message when every item is a duplicate", async () => {
+  const sw = loadServiceWorker();
+  const inbox = sw.FBScraperInbox.createInbox(
+    sw.FBScraperInbox.createMemoryBackend()
+  );
+  const messages = [];
+  const options = {
+    store: sw.createMemoryStore(),
+    inbox,
+    clientsApi: {
+      matchAll: async () => [
+        { postMessage: (message) => messages.push(message) },
+      ],
+    },
+    showNotification: async () => {},
+  };
+
+  await sw.processPush(MULTI_ITEM, options);
+  assert.equal(messages.length, 1);
+
+  messages.length = 0;
+  await sw.processPush(MULTI_ITEM, options);
+  assert.deepEqual(messages, []);
+});
+
+test("a failing inbox write still shows the notification", async () => {
+  const sw = loadServiceWorker();
+  const inbox = {
+    savePayload: async () => {
+      throw new Error("quota");
+    },
+  };
+  const shown = [];
+  const result = await sw.processPush(MULTI_ITEM, {
+    store: sw.createMemoryStore(),
+    inbox,
+    clientsApi: { matchAll: async () => [] },
+    showNotification: async (title) => {
+      shown.push(title);
+    },
+  });
+
+  assert.deepEqual(shown, ["2 anuncios nuevos"]);
+  assert.equal(result.inboxResults[0].reason, "error");
+});
+
+test("a failing dedupe store never loses the inbox write", async () => {
+  const sw = loadServiceWorker();
+  const inbox = memoryInbox(sw);
+  const store = {
+    addIfAbsent: async () => {
+      throw new Error("IndexedDB unavailable");
+    },
+  };
+
+  const result = await sw.processPush(MULTI_ITEM, {
+    store,
+    inbox,
+    showNotification: async () => {},
+  });
+
+  assert.equal(result.shown, true);
+  assert.equal((await inbox.list()).length, 2);
+});
+
+test("consecutive events are each notified once", async () => {
+  const sw = loadServiceWorker();
+  const store = sw.createMemoryStore();
+  const shown = [];
+  const showNotification = async (title) => {
+    shown.push(title);
+  };
+  const payload = (id) =>
+    JSON.stringify({
+      event_id: `run:${id}:new-listings`,
+      title: `Evento ${id}`,
+      url: `https://www.facebook.com/marketplace/item/${id}/`,
+    });
+
+  for (const id of [1, 2, 1]) {
+    await sw.processPush(payload(id), { store, showNotification });
+  }
+
+  assert.deepEqual(shown, ["Evento 1", "Evento 2"]);
+});
