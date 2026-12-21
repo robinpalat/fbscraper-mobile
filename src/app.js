@@ -555,7 +555,19 @@ function createListingCard(record) {
   const titleElement = document.createElement("span");
   titleElement.className = "listing-title";
   titleElement.textContent = title;
-  link.append(titleElement, listingThumbnail(record));
+  link.append(titleElement);
+
+  const price =
+    typeof record.price === "string" ? record.price.trim() : "";
+  if (price) {
+    const priceElement = document.createElement("span");
+    priceElement.className = "listing-price";
+    priceElement.textContent = price;
+    priceElement.title = price;
+    link.append(priceElement);
+  }
+
+  link.append(listingThumbnail(record));
 
   const remove = document.createElement("button");
   remove.type = "button";

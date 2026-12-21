@@ -81,6 +81,9 @@ function parsePushPayload(raw) {
             typeof item.title === "string" && item.title.trim()
               ? item.title.trim().slice(0, 200)
               : null,
+          price: item.price ?? null,
+          currency:
+            typeof item.currency === "string" ? item.currency : null,
         }))
         .filter((item) => item.url !== null)
     : [];

@@ -13,6 +13,7 @@
   const STORE = "listings";
   const MAX_IMAGE_URL_LENGTH = 2048;
   const MAX_TITLE_LENGTH = 200;
+  const MAX_PRICE_LENGTH = 40;
   const FACEBOOK_HOSTS = Object.freeze(["facebook.com", "fb.com", "fb.watch"]);
 
   function isFacebookHost(hostname) {
@@ -63,6 +64,55 @@
       return null;
     }
     return text;
+  }
+
+  function formatAmount(amount, currency) {
+    const code =
+      typeof currency === "string" ? currency.trim().toUpperCase() : "";
+    if (typeof Intl === "undefined") return String(amount);
+    try {
+      if (code) {
+        return new Intl.NumberFormat("es", {
+          style: "currency",
+          currency: code,
+          maximumFractionDigits: 2,
+        }).format(amount);
+      }
+    } catch {
+      // Unknown currency code: fall back to the plain number.
+    }
+    return new Intl.NumberFormat("es", { maximumFractionDigits: 2 }).format(
+      amount
+    );
+  }
+
+  // Accepts the structured price as delivered by FBScraper: an already
+  // formatted string, a number (optionally with a currency code) or an object
+  // with a label or an amount. It never reads the title.
+  function normalizePrice(raw, currency) {
+    let text = null;
+    if (typeof raw === "string") {
+      text = raw.trim();
+    } else if (typeof raw === "number" && Number.isFinite(raw)) {
+      text = formatAmount(raw, currency);
+    } else if (raw && typeof raw === "object") {
+      const label = [raw.formatted, raw.display, raw.label, raw.text].find(
+        (value) => typeof value === "string" && value.trim()
+      );
+      if (label) {
+        text = label.trim();
+      } else if (typeof raw.amount === "number" && Number.isFinite(raw.amount)) {
+        text = formatAmount(raw.amount, raw.currency ?? currency);
+      }
+    }
+    if (!text) return null;
+    text = text.replace(/\s+/g, " ");
+    if (Array.from(text).some((character) => character.charCodeAt(0) < 32)) {
+      return null;
+    }
+    return text.length > MAX_PRICE_LENGTH
+      ? `${text.slice(0, MAX_PRICE_LENGTH - 1)}…`
+      : text;
   }
 
   function stableListingId({ listingId, url }) {
@@ -312,13 +362,22 @@
   }
 
   function createInbox(backend) {
-    async function save({ listingId, url, imageUrl, title, receivedAt } = {}) {
+    async function save({
+      listingId,
+      url,
+      imageUrl,
+      title,
+      price,
+      currency,
+      receivedAt,
+    } = {}) {
       const canonical = normalizeFacebookUrl(url);
       if (!canonical) {
         return { saved: false, reason: "invalid-url" };
       }
       const id = stableListingId({ listingId, url: canonical });
       const normalizedImage = normalizeImageUrl(imageUrl);
+      const normalizedPrice = normalizePrice(price, currency);
       const existing =
         (await backend.get(id)) || (await backend.findByUrl(canonical));
       if (existing) {
@@ -354,6 +413,7 @@
         url: canonical,
         imageUrl: normalizedImage,
         title: normalizeTitle(title),
+        ...(normalizedPrice ? { price: normalizedPrice } : {}),
         receivedAt: Number.isFinite(receivedAt) ? receivedAt : Date.now(),
       };
       return backend.add(record);
@@ -369,6 +429,8 @@
               url: item.url,
               imageUrl: item.image_url,
               title: item.title,
+              price: item.price,
+              currency: item.currency,
             })
           );
         } catch {
@@ -400,6 +462,7 @@
     normalizeFacebookUrl,
     normalizeImageUrl,
     normalizeTitle,
+    normalizePrice,
     stableListingId,
     itemsFromPayload,
     createMemoryBackend,

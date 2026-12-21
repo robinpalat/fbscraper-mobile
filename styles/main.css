@@ -329,6 +329,19 @@ body[data-route="home"] #message {
   text-overflow: ellipsis;
 }
 
+.listing-price {
+  display: block;
+  max-width: 100%;
+  margin-top: -4px;
+  color: var(--text);
+  font-size: 0.85rem;
+  font-weight: 700;
+  letter-spacing: 0.01em;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
 .listing-delete {
   position: absolute;
   top: 10px;
