@@ -173,7 +173,7 @@ main {
 }
 
 .inbox-card {
-  padding: 0 16px;
+  padding: 0;
 }
 
 .inbox-list {
@@ -231,6 +231,7 @@ body[data-route="home"] .inbox-list {
   min-height: 0;
   overflow-y: auto;
   overscroll-behavior: contain;
+  scrollbar-gutter: stable both-edges;
 }
 
 body[data-route="home"] #message {
@@ -383,9 +384,10 @@ body[data-route="home"] #message {
   gap: 8px;
   flex: 1;
   min-width: 0;
-  border-color: var(--border);
+  border: none;
+  border-radius: 0;
+  background: transparent;
   color: var(--muted);
-  background: var(--surface-2);
 }
 
 .danger-button span {
@@ -396,7 +398,6 @@ body[data-route="home"] #message {
 }
 
 .danger-button:hover:not(:disabled) {
-  border-color: var(--muted);
   color: var(--text);
 }
 

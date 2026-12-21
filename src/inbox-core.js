@@ -12,7 +12,7 @@
   const DB_NAME = "fbscraper-inbox";
   const DB_VERSION = 1;
   const STORE = "listings";
-  const MAX_IMAGE_URL_LENGTH = 2048;
+  const MAX_IMAGE_URL_LENGTH = 8192;
   const MAX_TITLE_LENGTH = 200;
   const FACEBOOK_HOSTS = Object.freeze(["facebook.com", "fb.com", "fb.watch"]);
 
@@ -43,17 +43,17 @@
 
   function normalizeImageUrl(raw) {
     if (typeof raw !== "string" || !raw.trim()) return null;
-    const text = raw.trim();
-    if (text.length > MAX_IMAGE_URL_LENGTH || /\s/.test(text)) return null;
     let url;
     try {
-      url = new URL(text);
+      url = new URL(raw.trim());
     } catch {
       return null;
     }
     if (url.protocol !== "https:") return null;
     if (!url.hostname || url.username || url.password) return null;
-    return text;
+    // Canonical URL: spaces and other unsafe characters are encoded.
+    const text = url.href;
+    return text.length > MAX_IMAGE_URL_LENGTH ? null : text;
   }
 
   function normalizeTitle(raw) {

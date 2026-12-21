@@ -393,6 +393,36 @@ test("an invalid image is discarded but the publication is kept", async () => {
   assert.ok(rows.every((row) => row.imageUrl === null));
 });
 
+test("long HTTPS images are kept and unsafe characters are encoded", async () => {
+  const inbox = indexedInbox();
+  const longImage = `https://scontent.example/${"a".repeat(2100)}.jpg`;
+
+  await inbox.savePayload({
+    items: [
+      {
+        listing_id: 33,
+        url: `${FACEBOOK}33/`,
+        image_url: longImage,
+      },
+      {
+        listing_id: 34,
+        url: `${FACEBOOK}34/`,
+        image_url: "https://scontent.example/a b.jpg",
+      },
+    ],
+  });
+
+  const rows = await inbox.list();
+  assert.equal(
+    rows.find((row) => row.id === "listing:33").imageUrl,
+    longImage
+  );
+  assert.equal(
+    rows.find((row) => row.id === "listing:34").imageUrl,
+    "https://scontent.example/a%20b.jpg"
+  );
+});
+
 test("legacy payloads without items remain compatible", async () => {
   const inbox = indexedInbox();
 
