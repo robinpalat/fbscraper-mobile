@@ -7,6 +7,7 @@ import {
   computeGlobalStatus,
   createInboxRefresher,
   listingLinkAttributes,
+  listingPrice,
   listingTitle,
   registerInboxRefresh,
   registerServiceWorkerMessages,
@@ -80,6 +81,16 @@ test("listing titles never fall back to the URL", () => {
   assert.equal(listingTitle({ title: "  ", url: "https://x" }), "Publicación sin título");
   assert.equal(listingTitle({ url: "https://x" }), "Publicación sin título");
   assert.equal(listingTitle({}), "Publicación sin título");
+});
+
+test("prices are shown only when present and are never ellipsized", () => {
+  assert.equal(listingPrice({ price: "1.250 €" }), "1.250 €");
+  assert.match(listingPrice({ price: 1250, currency: "EUR" }), /€/);
+  const longPrice = `$${"9".repeat(60)}`;
+  assert.equal(listingPrice({ price: longPrice }), longPrice);
+  assert.equal(listingPrice({}), null);
+  assert.equal(listingPrice({ price: null }), null);
+  assert.equal(listingPrice({ price: "   " }), null);
 });
 
 test("clearing all listings requires confirmation", async () => {

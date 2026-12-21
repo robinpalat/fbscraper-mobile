@@ -510,6 +510,18 @@ export function listingTitle(record) {
   return title || "Publicación sin título";
 }
 
+export function listingPrice(record) {
+  const raw = record?.price;
+  if (raw === null || raw === undefined) return null;
+  const normalize = globalThis.FBScraperInbox?.normalizePrice;
+  if (typeof normalize === "function") {
+    return normalize(raw, record.currency);
+  }
+  if (typeof raw === "string") return raw.trim() || null;
+  if (typeof raw === "number" && Number.isFinite(raw)) return String(raw);
+  return null;
+}
+
 function boxPlaceholder() {
   const placeholder = document.createElement("div");
   placeholder.className = "listing-thumb placeholder";
@@ -557,8 +569,7 @@ function createListingCard(record) {
   titleElement.textContent = title;
   link.append(titleElement);
 
-  const price =
-    typeof record.price === "string" ? record.price.trim() : "";
+  const price = listingPrice(record);
   if (price) {
     const priceElement = document.createElement("span");
     priceElement.className = "listing-price";

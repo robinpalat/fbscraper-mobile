@@ -210,6 +210,41 @@ test("titles are stored when present and old records stay compatible", async () 
   assert.equal(withoutTitle.title, null);
 });
 
+test("prices are stored and refreshed without losing the image", async () => {
+  const inbox = indexedInbox();
+  const url = `${FACEBOOK}105/`;
+  const image = "https://scontent.example.fbcdn.net/105.jpg";
+
+  await inbox.save({
+    listingId: 105,
+    url,
+    imageUrl: image,
+    title: "Mesa",
+    price: "10 €",
+  });
+  let rows = await inbox.list();
+  assert.equal(rows[0].price, "10 €");
+
+  const result = await inbox.save({
+    listingId: 105,
+    url,
+    price: 12,
+    currency: "EUR",
+  });
+  assert.deepEqual(result, {
+    saved: false,
+    reason: "duplicate",
+    id: "listing:105",
+    updated: true,
+  });
+
+  rows = await inbox.list();
+  assert.equal(rows.length, 1);
+  assert.equal(rows[0].price, "12,00 €");
+  assert.equal(rows[0].imageUrl, image);
+  assert.equal(rows[0].title, "Mesa");
+});
+
 test("clearing the inbox deletes every listing but nothing else", async () => {
   const inbox = indexedInbox();
   await inbox.save({ listingId: 201, url: `${FACEBOOK}201/` });

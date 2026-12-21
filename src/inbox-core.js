@@ -1,9 +1,10 @@
 // Permanent inbox shared by the page and the Service Worker.
 //
 // Classic script on purpose: index.html loads it with <script> and the Service
-// Worker with importScripts(). It never stores images, descriptions, prices or
+// Worker with importScripts(). It never stores image binaries, descriptions or
 // seller data: only a stable id, the Facebook URL, an optional remote image
-// reference and the reception timestamp. Records never expire.
+// reference, an optional price and the reception timestamp. Records never
+// expire.
 
 (function (global) {
   "use strict";
@@ -13,7 +14,6 @@
   const STORE = "listings";
   const MAX_IMAGE_URL_LENGTH = 2048;
   const MAX_TITLE_LENGTH = 200;
-  const MAX_PRICE_LENGTH = 40;
   const FACEBOOK_HOSTS = Object.freeze(["facebook.com", "fb.com", "fb.watch"]);
 
   function isFacebookHost(hostname) {
@@ -110,9 +110,7 @@
     if (Array.from(text).some((character) => character.charCodeAt(0) < 32)) {
       return null;
     }
-    return text.length > MAX_PRICE_LENGTH
-      ? `${text.slice(0, MAX_PRICE_LENGTH - 1)}…`
-      : text;
+    return text;
   }
 
   function stableListingId({ listingId, url }) {
@@ -383,16 +381,25 @@
       if (existing) {
         const storedImage =
           typeof existing.imageUrl === "string" ? existing.imageUrl : null;
+        const storedPrice =
+          typeof existing.price === "string" ? existing.price : null;
+        const imageChanged = Boolean(
+          normalizedImage && normalizedImage !== storedImage
+        );
+        const priceChanged = Boolean(
+          normalizedPrice && normalizedPrice !== storedPrice
+        );
         if (
-          normalizedImage &&
-          normalizedImage !== storedImage &&
+          (imageChanged || priceChanged) &&
           typeof backend.put === "function"
         ) {
           try {
-            // Only the image changes: id, URL, title and reception date stay.
+            // Only the refreshed fields change: id, URL, title and reception
+            // date stay untouched.
             const updated = await backend.put({
               ...existing,
-              imageUrl: normalizedImage,
+              ...(imageChanged ? { imageUrl: normalizedImage } : {}),
+              ...(priceChanged ? { price: normalizedPrice } : {}),
             });
             if (updated) {
               return {
@@ -403,7 +410,7 @@
               };
             }
           } catch {
-            // A failed image refresh is still a duplicate, never a new entry.
+            // A failed refresh is still a duplicate, never a new entry.
           }
         }
         return { saved: false, reason: "duplicate", id: existing.id };
