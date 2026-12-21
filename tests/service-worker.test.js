@@ -294,7 +294,7 @@ test("legacy payloads still create one inbox entry", async () => {
   assert.equal(rows[0].id, "listing:11");
 });
 
-test("notification click opens a valid Facebook URL or the PWA", async () => {
+test("notification click always opens the PWA and never Facebook", async () => {
   const sw = loadServiceWorker();
   const scope = "https://robinpalat.github.io/fbscraper-mobile/";
   const opened = [];
@@ -306,18 +306,36 @@ test("notification click opens a valid Facebook URL or the PWA", async () => {
     },
   };
 
-  await sw.openNotificationTarget(
-    clients,
-    scope,
-    "https://m.facebook.com/marketplace/item/5/?ref=x"
-  );
-  await sw.openNotificationTarget(clients, scope, "https://evil.example/x");
+  await sw.openNotificationTarget(clients, scope);
+  await sw.openNotificationTarget(clients, scope);
 
-  assert.equal(
-    opened[0],
-    "https://m.facebook.com/marketplace/item/5"
-  );
-  assert.equal(opened[1], scope);
+  assert.deepEqual(opened, [scope, scope]);
+});
+
+test("notification click focuses an already open PWA", async () => {
+  const sw = loadServiceWorker();
+  const scope = "https://robinpalat.github.io/fbscraper-mobile/";
+  let focused = 0;
+  let opened = 0;
+  const clients = {
+    matchAll: async () => [
+      {
+        url: "https://robinpalat.github.io/fbscraper-mobile/#/home",
+        focus: async () => {
+          focused += 1;
+          return "focused";
+        },
+      },
+    ],
+    openWindow: async () => {
+      opened += 1;
+      return "opened";
+    },
+  };
+
+  assert.equal(await sw.openNotificationTarget(clients, scope), "focused");
+  assert.equal(focused, 1);
+  assert.equal(opened, 0);
 });
 
 test("the notification is shown before a slow inbox write finishes", async () => {

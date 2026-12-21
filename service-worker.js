@@ -326,16 +326,11 @@ async function focusOrOpen(clientsApi, targetUrl) {
     : null;
 }
 
-async function openNotificationTarget(clientsApi, scope, url) {
-  const root = clickTarget(scope);
-  const normalizer = globalThis.FBScraperInbox?.normalizeFacebookUrl;
-  const target = typeof normalizer === "function" ? normalizer(url) : null;
-  if (!target) {
-    return focusOrOpen(clientsApi, root);
-  }
-  return typeof clientsApi?.openWindow === "function"
-    ? clientsApi.openWindow(target)
-    : null;
+// A notification always returns to the installed PWA (the inbox is the
+// default route). The publication URL is kept in the notification data for
+// internal use, but it is never used as an external navigation target.
+async function openNotificationTarget(clientsApi, scope) {
+  return focusOrOpen(clientsApi, clickTarget(scope));
 }
 
 function createInboxIfPossible() {
@@ -393,11 +388,7 @@ if (typeof self !== "undefined" && self.addEventListener) {
   self.addEventListener("notificationclick", (event) => {
     event.notification.close();
     event.waitUntil(
-      openNotificationTarget(
-        self.clients,
-        self.registration.scope,
-        event.notification?.data?.url ?? null
-      )
+      openNotificationTarget(self.clients, self.registration.scope)
     );
   });
 }

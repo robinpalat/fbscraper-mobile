@@ -555,7 +555,7 @@ function createListingCard(record) {
   const titleElement = document.createElement("span");
   titleElement.className = "listing-title";
   titleElement.textContent = title;
-  link.append(listingThumbnail(record), titleElement);
+  link.append(titleElement, listingThumbnail(record));
 
   const remove = document.createElement("button");
   remove.type = "button";
@@ -587,6 +587,8 @@ function renderInbox(rows) {
   byId("inbox-empty").textContent = "No hay publicaciones guardadas.";
   const clearButton = byId("clear-inbox-button");
   if (clearButton) clearButton.hidden = rows.length === 0;
+  const footer = byId("inbox-footer");
+  if (footer) footer.hidden = rows.length === 0;
   for (const record of rows) {
     list.append(createListingCard(record));
   }
