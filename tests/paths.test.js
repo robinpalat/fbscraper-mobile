@@ -45,7 +45,8 @@ test("home shows only the inbox; settings and status keep the rest", () => {
   const settings = html.slice(settingsAt, statusAt);
   const status = html.slice(statusAt);
 
-  assert.match(home, /id="inbox-title"/);
+  assert.match(home, /id="inbox-list"/);
+  assert.doesNotMatch(home, /id="inbox-title"/);
   for (const id of [
     "status-title",
     "device-title",

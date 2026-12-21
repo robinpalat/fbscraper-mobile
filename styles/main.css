@@ -61,6 +61,9 @@ body {
 .title-row h1 {
   flex: 1;
   min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .header-actions {
@@ -157,27 +160,20 @@ main {
   gap: 8px;
 }
 
-.inbox-header {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  margin-bottom: 8px;
-}
-
-.inbox-header h2 {
-  margin: 0;
-}
-
 .count-badge {
+  flex: none;
   min-width: 28px;
   padding: 2px 8px;
   border-radius: 999px;
-  background: var(--accent);
-  color: #08130c;
+  background: #ffffff;
+  color: var(--bg);
   font-size: 0.85rem;
   font-weight: 700;
   text-align: center;
+}
+
+.inbox-card {
+  padding: 0 16px;
 }
 
 .inbox-list {
@@ -378,7 +374,6 @@ body[data-route="home"] #message {
   padding: 10px 16px calc(10px + env(safe-area-inset-bottom));
   margin: 0 -16px;
   background: var(--bg);
-  border-top: 1px solid var(--border);
 }
 
 .danger-button {
