@@ -45,7 +45,6 @@ body {
   max-width: 720px;
   margin: 0 auto;
   background: var(--bg);
-  border-bottom: 1px solid var(--border);
 }
 
 .app-identity {
@@ -201,7 +200,7 @@ main {
    "delete all" footer stays visible at the bottom. */
 body[data-route="home"] {
   height: 100vh;
-  height: 100dvh;
+  height: var(--app-viewport-height, 100dvh);
   min-height: 0;
   display: flex;
   flex-direction: column;

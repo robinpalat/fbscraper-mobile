@@ -12,6 +12,7 @@ import {
   registerInboxRefresh,
   registerServiceWorkerMessages,
   routeFromHash,
+  setupViewportHeight,
 } from "../src/app.js";
 
 function fakeTarget(extra = {}) {
@@ -74,6 +75,51 @@ test("routes are parsed from the hash and default to home", () => {
   assert.equal(routeFromHash("#/status"), "status");
   assert.equal(routeFromHash("#/unknown"), "home");
   assert.equal(routeFromHash(null), "home");
+});
+
+test("the home viewport height follows the visual viewport", () => {
+  const writes = [];
+  const documentTarget = {
+    documentElement: {
+      style: {
+        setProperty: (name, value) => writes.push([name, value]),
+      },
+    },
+  };
+  const visual = fakeTarget({ height: 640.4 });
+  const windowTarget = fakeTarget({ innerHeight: 700, visualViewport: visual });
+
+  const cleanup = setupViewportHeight(windowTarget, documentTarget);
+
+  assert.deepEqual(writes.at(-1), ["--app-viewport-height", "640px"]);
+  visual.emit("resize");
+  assert.equal(writes.length, 1, "an unchanged height is not rewritten");
+
+  visual.height = 600;
+  visual.emit("resize");
+  assert.deepEqual(writes.at(-1), ["--app-viewport-height", "600px"]);
+
+  cleanup();
+  assert.equal(visual.has("resize"), false);
+});
+
+test("the viewport height falls back to innerHeight without visualViewport", () => {
+  const writes = [];
+  const documentTarget = {
+    documentElement: {
+      style: {
+        setProperty: (name, value) => writes.push([name, value]),
+      },
+    },
+  };
+  const windowTarget = fakeTarget({ innerHeight: 512 });
+
+  setupViewportHeight(windowTarget, documentTarget);
+  assert.deepEqual(writes.at(-1), ["--app-viewport-height", "512px"]);
+
+  windowTarget.innerHeight = 480;
+  windowTarget.emit("resize");
+  assert.deepEqual(writes.at(-1), ["--app-viewport-height", "480px"]);
 });
 
 test("listing titles never fall back to the URL", () => {

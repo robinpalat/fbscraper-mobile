@@ -476,6 +476,46 @@ export function registerServiceWorkerMessages(container, onInboxUpdated) {
   return () => container.removeEventListener("message", onMessage);
 }
 
+// Keeps the home layout tied to the real visual viewport. Android can report
+// a stale dynamic viewport during startup, which would push the footer below
+// the visible area; visualViewport is the most precise source when available.
+export function setupViewportHeight(windowTarget, documentTarget) {
+  const root = documentTarget?.documentElement;
+  if (
+    !windowTarget?.addEventListener ||
+    !root?.style ||
+    typeof root.style.setProperty !== "function"
+  ) {
+    return () => {};
+  }
+
+  let applied = null;
+  const apply = () => {
+    const visual = windowTarget.visualViewport;
+    const visualHeight = Number(visual?.height);
+    const height =
+      Number.isFinite(visualHeight) && visualHeight > 0
+        ? visualHeight
+        : Number(windowTarget.innerHeight);
+    if (!Number.isFinite(height) || height <= 0) return;
+    const rounded = Math.round(height);
+    // Avoid redundant writes (and visual jumps) for sub-pixel changes.
+    if (rounded === applied) return;
+    applied = rounded;
+    root.style.setProperty("--app-viewport-height", `${rounded}px`);
+  };
+
+  apply();
+  const visual = windowTarget.visualViewport;
+  const resizeTarget =
+    visual && typeof visual.addEventListener === "function"
+      ? visual
+      : windowTarget;
+  // Orientation changes and system bars also surface as a resize here.
+  resizeTarget.addEventListener("resize", apply);
+  return () => resizeTarget.removeEventListener("resize", apply);
+}
+
 // Serializes inbox reads: a request made while one is running is coalesced
 // into a single extra read instead of opening a second transaction.
 export function createInboxRefresher(read, render) {
@@ -665,6 +705,7 @@ async function clearAllListings() {
 }
 
 async function init() {
+  setupViewportHeight(window, document);
   const support = isPushSupported();
   const initialRoute = routeFromHash(location.hash);
   history.replaceState(
