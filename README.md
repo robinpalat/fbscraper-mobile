@@ -1,6 +1,6 @@
 # FBScraper Mobile
 
-### Las notificaciones de FBScraper, directamente en tu Android.
+### Notificaciones de FBScraper en Android.
 
 FBScraper Mobile es una aplicación web instalable (PWA) que permite recibir en un teléfono Android las notificaciones enviadas por **FBScraper**, el sistema de monitoreo que se ejecuta en un equipo Linux.
 
