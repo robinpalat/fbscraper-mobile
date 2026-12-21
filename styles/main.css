@@ -53,10 +53,22 @@ body {
   min-width: 0;
 }
 
+.title-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.title-row h1 {
+  flex: 1;
+  min-width: 0;
+}
+
 .header-actions {
   display: flex;
   align-items: center;
   gap: 2px;
+  flex: none;
 }
 
 .icon-button {
@@ -347,7 +359,8 @@ body[data-route="home"] #message {
 
 .inbox-footer {
   display: flex;
-  justify-content: center;
+  align-items: center;
+  gap: 10px;
   flex: none;
   padding: 10px 16px calc(10px + env(safe-area-inset-bottom));
   margin: 0 -16px;
@@ -360,16 +373,36 @@ body[data-route="home"] #message {
   align-items: center;
   justify-content: center;
   gap: 8px;
-  width: 100%;
-  max-width: 420px;
+  flex: 1;
+  min-width: 0;
   border-color: var(--border);
   color: var(--muted);
   background: var(--surface-2);
 }
 
+.danger-button span {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 .danger-button:hover:not(:disabled) {
   border-color: var(--muted);
   color: var(--text);
+}
+
+.footer-separator {
+  flex: none;
+  width: 1px;
+  align-self: stretch;
+  margin: 8px 0;
+  background: var(--border);
+}
+
+.footer-settings {
+  flex: none;
+  margin-left: auto;
 }
 
 .status-list li.status-item {
