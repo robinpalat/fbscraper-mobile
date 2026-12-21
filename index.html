@@ -41,7 +41,7 @@
       <!-- ------------------------------------------------------------ home -->
       <section id="view-home" class="view" data-view="home">
         <section class="inbox-card">
-          <p id="inbox-empty" class="hint">No hay publicaciones guardadas.</p>
+          <p id="inbox-empty" class="hint" hidden></p>
           <ul id="inbox-list" class="inbox-list"></ul>
         </section>
         <footer id="inbox-footer" class="inbox-footer">
@@ -54,11 +54,13 @@
           >
             <span>Eliminar todas</span>
           </button>
+          <span id="inbox-footer-empty" class="footer-empty" hidden>
+            No hay publicaciones guardadas
+          </span>
           <span
             id="inbox-footer-separator"
             class="footer-separator"
             aria-hidden="true"
-            hidden
           ></span>
           <button
             id="settings-button"

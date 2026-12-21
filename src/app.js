@@ -644,14 +644,18 @@ function createListingCard(record) {
 function renderInbox(rows) {
   const list = byId("inbox-list");
   list.replaceChildren();
+  const empty = rows.length === 0;
   state.inboxCount = rows.length;
   byId("inbox-count").textContent = String(rows.length);
-  byId("inbox-empty").hidden = rows.length > 0;
-  byId("inbox-empty").textContent = "No hay publicaciones guardadas.";
+  const emptyHint = byId("inbox-empty");
+  if (emptyHint) {
+    emptyHint.hidden = true;
+    emptyHint.textContent = "";
+  }
   const clearButton = byId("clear-inbox-button");
-  if (clearButton) clearButton.hidden = rows.length === 0;
-  const separator = byId("inbox-footer-separator");
-  if (separator) separator.hidden = rows.length === 0;
+  if (clearButton) clearButton.hidden = empty;
+  const footerEmpty = byId("inbox-footer-empty");
+  if (footerEmpty) footerEmpty.hidden = !empty;
   for (const record of rows) {
     list.append(createListingCard(record));
   }
