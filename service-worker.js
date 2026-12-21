@@ -290,9 +290,11 @@ async function processPush(
   } catch {
     inboxResults = [];
   }
+  // An image refresh of an existing publication also changes what the
+  // inbox shows, even though it is not a new publication.
   if (
     Array.isArray(inboxResults) &&
-    inboxResults.some((entry) => entry && entry.saved)
+    inboxResults.some((entry) => entry && (entry.saved || entry.updated))
   ) {
     await notifyInboxUpdated(clientsApi);
   }

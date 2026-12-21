@@ -70,6 +70,129 @@ test("duplicates are rejected by listing id and by normalized URL", async () => 
   assert.equal((await inbox.list()).length, 1);
 });
 
+test("a duplicate without image adopts a new valid image", async () => {
+  const inbox = indexedInbox();
+  const url = `${FACEBOOK}71/`;
+  await inbox.save({ listingId: 71, url, receivedAt: 10 });
+
+  const result = await inbox.save({
+    listingId: 71,
+    url,
+    imageUrl: "https://scontent.example/71.jpg",
+    title: "No debe cambiar",
+    receivedAt: 99,
+  });
+
+  assert.deepEqual(result, {
+    saved: false,
+    reason: "duplicate",
+    id: "listing:71",
+    updated: true,
+  });
+  const rows = await inbox.list();
+  assert.equal(rows.length, 1);
+  assert.equal(rows[0].id, "listing:71");
+  assert.equal(rows[0].imageUrl, "https://scontent.example/71.jpg");
+  // Everything else keeps its original value.
+  assert.equal(rows[0].title, null);
+  assert.equal(rows[0].receivedAt, 10);
+});
+
+test("an expired image is replaced by a different valid one", async () => {
+  const inbox = indexedInbox();
+  const url = `${FACEBOOK}72/`;
+  await inbox.save({
+    listingId: 72,
+    url,
+    imageUrl: "https://scontent.example/old.jpg?oe=1",
+  });
+
+  const result = await inbox.save({
+    listingId: 72,
+    url,
+    imageUrl: "https://scontent.example/new.jpg?oe=2",
+  });
+
+  assert.equal(result.updated, true);
+  const rows = await inbox.list();
+  assert.equal(rows.length, 1);
+  assert.equal(rows[0].imageUrl, "https://scontent.example/new.jpg?oe=2");
+});
+
+test("a duplicate never erases a stored image", async () => {
+  const inbox = indexedInbox();
+  const url = `${FACEBOOK}73/`;
+  const image = "https://scontent.example/73.jpg";
+  await inbox.save({ listingId: 73, url, imageUrl: image });
+
+  for (const imageUrl of [
+    undefined,
+    null,
+    "",
+    "http://insecure.example/73.jpg",
+    "javascript:alert(1)",
+  ]) {
+    const result = await inbox.save({ listingId: 73, url, imageUrl });
+    assert.equal(result.updated, undefined);
+    assert.equal(result.reason, "duplicate");
+  }
+
+  const rows = await inbox.list();
+  assert.equal(rows.length, 1);
+  assert.equal(rows[0].imageUrl, image);
+});
+
+test("the same image does not trigger an unnecessary update", async () => {
+  const inbox = indexedInbox();
+  const url = `${FACEBOOK}74/`;
+  const image = "https://scontent.example/74.jpg";
+  await inbox.save({ listingId: 74, url, imageUrl: image });
+
+  const result = await inbox.save({ listingId: 74, url, imageUrl: image });
+
+  assert.deepEqual(result, {
+    saved: false,
+    reason: "duplicate",
+    id: "listing:74",
+  });
+  const rows = await inbox.list();
+  assert.equal(rows.length, 1);
+  assert.equal(rows[0].imageUrl, image);
+});
+
+test("a new record with image keeps the current behaviour", async () => {
+  const inbox = indexedInbox();
+  const image = "https://scontent.example/75.jpg";
+
+  const result = await inbox.save({
+    listingId: 75,
+    url: `${FACEBOOK}75/`,
+    imageUrl: image,
+  });
+
+  assert.deepEqual(result, { saved: true, id: "listing:75" });
+  const rows = await inbox.list();
+  assert.equal(rows.length, 1);
+  assert.equal(rows[0].imageUrl, image);
+});
+
+test("the memory backend refreshes images without duplicating", async () => {
+  const inbox = Inbox.createInbox(Inbox.createMemoryBackend());
+  const url = `${FACEBOOK}76/`;
+  await inbox.save({ listingId: 76, url });
+
+  const result = await inbox.save({
+    listingId: 76,
+    url,
+    imageUrl: "https://scontent.example/76.jpg",
+  });
+
+  assert.equal(result.updated, true);
+  const rows = await inbox.list();
+  assert.equal(rows.length, 1);
+  assert.equal(rows[0].imageUrl, "https://scontent.example/76.jpg");
+});
+
 test("titles are stored when present and old records stay compatible", async () => {
   const inbox = indexedInbox();
 

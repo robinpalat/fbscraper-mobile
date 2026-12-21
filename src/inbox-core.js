@@ -107,6 +107,12 @@
         byUrl.set(record.url, record.id);
         return { saved: true, id: record.id };
       },
+      async put(record) {
+        if (!byId.has(record.id)) return false;
+        byId.set(record.id, { ...record });
+        byUrl.set(record.url, record.id);
+        return true;
+      },
       async get(id) {
         const record = byId.get(id);
         return record ? { ...record } : null;
@@ -179,6 +185,21 @@
           transaction.oncomplete = () => {
             database.close();
             resolve(outcome);
+          };
+          transaction.onabort = () => {
+            database.close();
+            reject(transaction.error || request.error);
+          };
+        });
+      },
+      async put(record) {
+        const database = await open();
+        return new Promise((resolve, reject) => {
+          const transaction = database.transaction(STORE, "readwrite");
+          const request = transaction.objectStore(STORE).put(record);
+          transaction.oncomplete = () => {
+            database.close();
+            resolve(true);
           };
           transaction.onabort = () => {
             database.close();
@@ -297,15 +318,41 @@
         return { saved: false, reason: "invalid-url" };
       }
       const id = stableListingId({ listingId, url: canonical });
+      const normalizedImage = normalizeImageUrl(imageUrl);
       const existing =
         (await backend.get(id)) || (await backend.findByUrl(canonical));
       if (existing) {
+        const storedImage =
+          typeof existing.imageUrl === "string" ? existing.imageUrl : null;
+        if (
+          normalizedImage &&
+          normalizedImage !== storedImage &&
+          typeof backend.put === "function"
+        ) {
+          try {
+            // Only the image changes: id, URL, title and reception date stay.
+            const updated = await backend.put({
+              ...existing,
+              imageUrl: normalizedImage,
+            });
+            if (updated) {
+              return {
+                saved: false,
+                reason: "duplicate",
+                id: existing.id,
+                updated: true,
+              };
+            }
+          } catch {
+            // A failed image refresh is still a duplicate, never a new entry.
+          }
+        }
         return { saved: false, reason: "duplicate", id: existing.id };
       }
       const record = {
         id,
         url: canonical,
-        imageUrl: normalizeImageUrl(imageUrl),
+        imageUrl: normalizedImage,
         title: normalizeTitle(title),
         receivedAt: Number.isFinite(receivedAt) ? receivedAt : Date.now(),
       };

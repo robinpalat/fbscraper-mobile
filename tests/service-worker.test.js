@@ -403,6 +403,59 @@ test("no inbox-updated message when every item is a duplicate", async () => {
   assert.deepEqual(messages, []);
 });
 
+test("an updated duplicate image refreshes the inbox without a new publication", async () => {
+  const sw = loadServiceWorker();
+  const inbox = memoryInbox(sw);
+  const messages = [];
+  const options = {
+    store: sw.createMemoryStore(),
+    inbox,
+    clientsApi: {
+      matchAll: async () => [
+        { postMessage: (message) => messages.push(message) },
+      ],
+    },
+    showNotification: async () => {},
+  };
+  const url = "https://www.facebook.com/marketplace/item/901/";
+  await inbox.save({ listingId: 901, url, receivedAt: 1234 });
+
+  const payload = (eventId, imageUrl) =>
+    JSON.stringify({
+      event_id: eventId,
+      items: [{ listing_id: 901, url, image_url: imageUrl }],
+    });
+
+  await sw.processPush(
+    payload("test:push-check:update-1", "https://scontent.example/901.jpg"),
+    options
+  );
+  assert.equal(messages.length, 1);
+  let rows = await inbox.list();
+  assert.equal(rows.length, 1);
+  assert.equal(rows[0].id, "listing:901");
+  assert.equal(rows[0].receivedAt, 1234);
+  assert.equal(rows[0].imageUrl, "https://scontent.example/901.jpg");
+
+  // The same image must not produce another visual update.
+  messages.length = 0;
+  await sw.processPush(
+    payload("test:push-check:update-2", "https://scontent.example/901.jpg"),
+    options
+  );
+  assert.deepEqual(messages, []);
+
+  // An invalid image neither replaces the stored one nor notifies.
+  await sw.processPush(
+    payload("test:push-check:update-3", "http://insecure.example/901.jpg"),
+    options
+  );
+  assert.deepEqual(messages, []);
+  rows = await inbox.list();
+  assert.equal(rows.length, 1);
+  assert.equal(rows[0].imageUrl, "https://scontent.example/901.jpg");
+});
+
 test("a failing inbox write still shows the notification", async () => {
   const sw = loadServiceWorker();
   const inbox = {
