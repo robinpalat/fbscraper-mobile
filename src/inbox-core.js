@@ -10,8 +10,11 @@
   "use strict";
 
   const DB_NAME = "fbscraper-inbox";
-  const DB_VERSION = 1;
+  const DB_VERSION = 2;
   const STORE = "listings";
+  const IMAGES_STORE = "images";
+  const SETTINGS_STORE = "settings";
+  const IMAGE_API_SETTING_KEY = "imageApi";
   const MAX_IMAGE_URL_LENGTH = 8192;
   const MAX_TITLE_LENGTH = 200;
   const FACEBOOK_HOSTS = Object.freeze(["facebook.com", "fb.com", "fb.watch"]);
@@ -146,6 +149,8 @@
   function createMemoryBackend() {
     const byId = new Map();
     const byUrl = new Map();
+    const images = new Map();
+    const settings = new Map();
     return {
       async add(record) {
         if (byId.has(record.id) || byUrl.has(record.url)) {
@@ -185,6 +190,27 @@
         byUrl.clear();
         return deleted;
       },
+      async getImage(imageId) {
+        const record = images.get(imageId);
+        return record ? { ...record } : null;
+      },
+      async putImage(record) {
+        images.set(record.imageId, { ...record });
+        return record.imageId;
+      },
+      async deleteImage(imageId) {
+        return images.delete(imageId);
+      },
+      async getSetting(key) {
+        return settings.has(key) ? settings.get(key) : null;
+      },
+      async putSetting(key, value) {
+        settings.set(key, value);
+        return key;
+      },
+      async deleteSetting(key) {
+        return settings.delete(key);
+      },
     };
   }
 
@@ -197,6 +223,12 @@
           const store = database.createObjectStore(STORE, { keyPath: "id" });
           store.createIndex("url", "url", { unique: true });
           store.createIndex("receivedAt", "receivedAt");
+        }
+        if (!database.objectStoreNames.contains(IMAGES_STORE)) {
+          database.createObjectStore(IMAGES_STORE, { keyPath: "imageId" });
+        }
+        if (!database.objectStoreNames.contains(SETTINGS_STORE)) {
+          database.createObjectStore(SETTINGS_STORE, { keyPath: "key" });
         }
       };
       request.onsuccess = () => resolve(request.result);
@@ -356,6 +388,115 @@
           };
         });
       },
+      async getImage(imageId) {
+        const database = await open();
+        return new Promise((resolve, reject) => {
+          const transaction = database.transaction(IMAGES_STORE, "readonly");
+          const request = transaction.objectStore(IMAGES_STORE).get(imageId);
+          let value = null;
+          request.onsuccess = () => {
+            value = request.result ?? null;
+          };
+          transaction.oncomplete = () => {
+            database.close();
+            resolve(value);
+          };
+          transaction.onabort = () => {
+            database.close();
+            reject(transaction.error);
+          };
+        });
+      },
+      async putImage(record) {
+        if (!record || typeof record.imageId !== "string" || !record.imageId) {
+          throw new TypeError("imageId is required");
+        }
+        const database = await open();
+        return new Promise((resolve, reject) => {
+          const transaction = database.transaction(IMAGES_STORE, "readwrite");
+          transaction.objectStore(IMAGES_STORE).put(record);
+          transaction.oncomplete = () => {
+            database.close();
+            resolve(record.imageId);
+          };
+          transaction.onabort = () => {
+            database.close();
+            reject(transaction.error);
+          };
+        });
+      },
+      async deleteImage(imageId) {
+        const database = await open();
+        return new Promise((resolve, reject) => {
+          const transaction = database.transaction(IMAGES_STORE, "readwrite");
+          const store = transaction.objectStore(IMAGES_STORE);
+          const lookup = store.get(imageId);
+          let deleted = false;
+          lookup.onsuccess = () => {
+            if (lookup.result !== undefined) {
+              deleted = true;
+              store.delete(imageId);
+            }
+          };
+          transaction.oncomplete = () => {
+            database.close();
+            resolve(deleted);
+          };
+          transaction.onabort = () => {
+            database.close();
+            reject(transaction.error);
+          };
+        });
+      },
+      async getSetting(key) {
+        const database = await open();
+        return new Promise((resolve, reject) => {
+          const transaction = database.transaction(SETTINGS_STORE, "readonly");
+          const request = transaction.objectStore(SETTINGS_STORE).get(key);
+          let value = null;
+          request.onsuccess = () => {
+            value = request.result?.value ?? null;
+          };
+          transaction.oncomplete = () => {
+            database.close();
+            resolve(value);
+          };
+          transaction.onabort = () => {
+            database.close();
+            reject(transaction.error);
+          };
+        });
+      },
+      async putSetting(key, value) {
+        const database = await open();
+        return new Promise((resolve, reject) => {
+          const transaction = database.transaction(SETTINGS_STORE, "readwrite");
+          transaction.objectStore(SETTINGS_STORE).put({ key, value });
+          transaction.oncomplete = () => {
+            database.close();
+            resolve(key);
+          };
+          transaction.onabort = () => {
+            database.close();
+            reject(transaction.error);
+          };
+        });
+      },
+      async deleteSetting(key) {
+        const database = await open();
+        return new Promise((resolve, reject) => {
+          const transaction = database.transaction(SETTINGS_STORE, "readwrite");
+          transaction.objectStore(SETTINGS_STORE).delete(key);
+          transaction.oncomplete = () => {
+            database.close();
+            resolve(true);
+          };
+          transaction.onabort = () => {
+            database.close();
+            reject(transaction.error);
+          };
+        });
+      },
     };
   }
 
@@ -367,6 +508,10 @@
       title,
       price,
       currency,
+      imageId,
+      imageStatus,
+      imageUpdatedAt,
+      imageError,
       receivedAt,
     } = {}) {
       const canonical = normalizeFacebookUrl(url);
@@ -421,6 +566,10 @@
         imageUrl: normalizedImage,
         title: normalizeTitle(title),
         ...(normalizedPrice ? { price: normalizedPrice } : {}),
+        ...(typeof imageId === "string" && imageId ? { imageId } : {}),
+        ...(typeof imageStatus === "string" ? { imageStatus } : {}),
+        ...(Number.isFinite(imageUpdatedAt) ? { imageUpdatedAt } : {}),
+        ...(typeof imageError === "string" ? { imageError } : {}),
         receivedAt: Number.isFinite(receivedAt) ? receivedAt : Date.now(),
       };
       return backend.add(record);
@@ -453,18 +602,34 @@
       return rows.sort((left, right) => right.receivedAt - left.receivedAt);
     }
 
+    async function update(id, fields) {
+      const current = await backend.get(id);
+      if (!current) return null;
+      const updated = { ...current, ...fields };
+      const stored = await backend.put(updated);
+      return stored ? updated : null;
+    }
+
     return {
       save,
       savePayload,
       list,
+      update,
       remove: (id) => backend.remove(id),
       clear: () => backend.clear(),
       get: (id) => backend.get(id),
+      getImage: (imageId) => backend.getImage(imageId),
+      putImage: (record) => backend.putImage(record),
+      deleteImage: (imageId) => backend.deleteImage(imageId),
+      getSetting: (key) => backend.getSetting(key),
+      putSetting: (key, value) => backend.putSetting(key, value),
+      deleteSetting: (key) => backend.deleteSetting(key),
     };
   }
 
   global.FBScraperInbox = Object.freeze({
     DB_NAME,
+    IMAGE_API_SETTING_KEY,
     FACEBOOK_HOSTS,
     normalizeFacebookUrl,
     normalizeImageUrl,

@@ -22,6 +22,7 @@ import {
   getOrCreateDeviceId,
   pairingArtifacts,
 } from "./subscription.js";
+import { createImageSyncQueue } from "./image-sync.js";
 
 const state = {
   registration: null,
@@ -30,9 +31,14 @@ const state = {
   route: "home",
   inboxCount: 0,
   busy: false,
+  imageApi: null,
 };
 
+const IMAGE_API_SETTING_KEY = "imageApi";
+
 let serviceWorkerUpdates = null;
+let imageSyncQueue = null;
+let imageSyncConnection = null;
 
 const ROUTES = Object.freeze(["home", "settings", "status"]);
 
@@ -90,6 +96,107 @@ function setImportedFlag(value) {
     // Storage may be unavailable in private mode; the UI still works.
   }
 }
+
+export function parseApiConnectionDocument(raw) {
+  let data = raw;
+  if (typeof raw === "string") {
+    try {
+      data = JSON.parse(raw);
+    } catch {
+      throw new Error("El documento de conexión no es JSON válido.");
+    }
+  }
+  if (!data || typeof data !== "object" || Array.isArray(data)) {
+    throw new Error("El documento de conexión debe ser un objeto JSON.");
+  }
+  if (data.format !== "fbscraper-api") {
+    throw new Error("El formato del documento no es fbscraper-api.");
+  }
+  if (data.version !== 1) {
+    throw new Error("Solo se admite la versión 1 del documento de conexión.");
+  }
+  if (
+    typeof data.device_id !== "string" ||
+    !data.device_id.trim() ||
+    data.device_id.trim().length > 64
+  ) {
+    throw new Error("El campo device_id no es válido.");
+  }
+  if (typeof data.api_base_url !== "string" || !data.api_base_url.trim()) {
+    throw new Error("El campo api_base_url es obligatorio.");
+  }
+  let baseUrl;
+  try {
+    baseUrl = new URL(data.api_base_url.trim());
+  } catch {
+    throw new Error("api_base_url no es una URL válida.");
+  }
+  if (
+    baseUrl.protocol !== "https:" ||
+    !baseUrl.hostname ||
+    baseUrl.username ||
+    baseUrl.password ||
+    baseUrl.search ||
+    baseUrl.hash
+  ) {
+    throw new Error("api_base_url debe ser una URL HTTPS válida.");
+  }
+  if (
+    typeof data.token !== "string" ||
+    !data.token.startsWith("fbs1_") ||
+    data.token.length <= "fbs1_".length ||
+    /\s/.test(data.token)
+  ) {
+    throw new Error("El token de la API no es válido.");
+  }
+  return {
+    format: "fbscraper-api",
+    version: 1,
+    device_id: data.device_id.trim(),
+    api_base_url: data.api_base_url.trim(),
+    token: data.token,
+  };
+}
+
+
+function isValidApiBaseUrl(value) {
+  if (typeof value !== "string" || !value.trim()) return false;
+  try {
+    const url = new URL(value.trim());
+    return (
+      url.protocol === "https:" &&
+      Boolean(url.hostname) &&
+      !url.username &&
+      !url.password &&
+      !url.search &&
+      !url.hash
+    );
+  } catch {
+    return false;
+  }
+}
+
+
+export function canEnableImageApi(connection) {
+  return Boolean(
+    connection &&
+      typeof connection.device_id === "string" &&
+      connection.device_id &&
+      isValidApiBaseUrl(connection.api_base_url) &&
+      typeof connection.token === "string" &&
+      connection.token.startsWith("fbs1_")
+  );
+}
+
+
+export function imageApiControlState(connection) {
+  const canEnable = canEnableImageApi(connection) && !connection?.authInvalid;
+  return {
+    canEnable,
+    enabled: Boolean(canEnable && connection.enabled),
+  };
+}
+
 
 export function routeFromHash(hash) {
   const value = String(hash || "")
@@ -562,36 +669,85 @@ export function listingPrice(record) {
   return null;
 }
 
-function boxPlaceholder() {
-  const placeholder = document.createElement("div");
-  placeholder.className = "listing-thumb placeholder";
-  placeholder.setAttribute("aria-hidden", "true");
-  placeholder.textContent = "?";
-  return placeholder;
+export function createObjectUrlRegistry(urlApi = globalThis.URL) {
+  const entries = new Map();
+  const revoke = (entry) => {
+    try {
+      urlApi?.revokeObjectURL?.(entry.url);
+    } catch {
+      // Revocation is best effort; the entry is forgotten either way.
+    }
+  };
+  return {
+    acquire(imageId, blob) {
+      if (typeof imageId !== "string" || !imageId || !blob) return null;
+      const existing = entries.get(imageId);
+      // imageId is the SHA-256 of the content: the same key means the same
+      // image, even if IndexedDB returns a fresh Blob wrapper.
+      if (existing) return existing.url;
+      if (typeof urlApi?.createObjectURL !== "function") return null;
+      let url;
+      try {
+        url = urlApi.createObjectURL(blob);
+      } catch {
+        return null;
+      }
+      entries.set(imageId, { url, blob });
+      return url;
+    },
+    get(imageId) {
+      return entries.get(imageId)?.url ?? null;
+    },
+    release(imageId) {
+      const entry = entries.get(imageId);
+      if (!entry) return false;
+      revoke(entry);
+      entries.delete(imageId);
+      return true;
+    },
+    retain(usedImageIds) {
+      const used =
+        usedImageIds instanceof Set
+          ? usedImageIds
+          : new Set(usedImageIds || []);
+      for (const [imageId, entry] of entries) {
+        if (!used.has(imageId)) {
+          revoke(entry);
+          entries.delete(imageId);
+        }
+      }
+    },
+    clear() {
+      for (const entry of entries.values()) revoke(entry);
+      entries.clear();
+    },
+    size() {
+      return entries.size;
+    },
+  };
 }
 
-function listingThumbnail(record) {
-  if (!record.imageUrl) return boxPlaceholder();
-  const container = document.createElement("div");
-  container.className = "listing-thumb";
-  const image = document.createElement("img");
-  image.src = record.imageUrl;
-  image.alt = "";
-  image.loading = "lazy";
-  image.decoding = "async";
-  image.referrerPolicy = "no-referrer";
-  image.addEventListener("error", () => container.replaceWith(boxPlaceholder()), {
-    once: true,
-  });
-  container.append(image);
-  return container;
+const imageObjectUrls = createObjectUrlRegistry();
+
+
+export function listingImageSource(record) {
+  const local = record?.localImage;
+  if (
+    typeof record?.imageId === "string" &&
+    record.imageId &&
+    local?.blob &&
+    local.sha256 === record.imageId
+  ) {
+    return { kind: "local", imageId: record.imageId, blob: local.blob };
+  }
+  if (typeof record?.imageUrl === "string" && record.imageUrl) {
+    return { kind: "remote", url: record.imageUrl };
+  }
+  return { kind: "none" };
 }
 
-function createListingCard(record) {
-  const item = document.createElement("li");
-  item.className = "listing-card";
-  const title = listingTitle(record);
 
+function createListingLink(record, title) {
   const attributes = listingLinkAttributes(record.url);
   const link = document.createElement("a");
   link.className = "listing-link";
@@ -603,23 +759,11 @@ function createListingCard(record) {
   } else {
     link.setAttribute("aria-disabled", "true");
   }
+  return link;
+}
 
-  const titleElement = document.createElement("span");
-  titleElement.className = "listing-title";
-  titleElement.textContent = title;
-  link.append(titleElement);
 
-  const price = listingPrice(record);
-  if (price) {
-    const priceElement = document.createElement("span");
-    priceElement.className = "listing-price";
-    priceElement.textContent = price;
-    priceElement.title = price;
-    link.append(priceElement);
-  }
-
-  link.append(listingThumbnail(record));
-
+function createDeleteButton(record) {
   const remove = document.createElement("button");
   remove.type = "button";
   remove.className = "listing-delete";
@@ -636,14 +780,141 @@ function createListingCard(record) {
       showMessage("No se pudo eliminar la publicación.", "error");
     }
   });
+  return remove;
+}
 
-  item.append(link, remove);
+
+function createCompactCard(record) {
+  const item = document.createElement("li");
+  item.className = "listing-card compact";
+  const icon = document.createElement("img");
+  icon.className = "compact-icon";
+  icon.src = "./assets/icon-192.png";
+  icon.alt = "";
+  icon.setAttribute("aria-hidden", "true");
+  const title = listingTitle(record);
+  const link = createListingLink(record, title);
+  const titleElement = document.createElement("span");
+  titleElement.className = "listing-title compact-title";
+  titleElement.textContent = title;
+  link.append(titleElement);
+  item.append(icon, link, createDeleteButton(record));
   return item;
 }
 
+
+function listingThumbnail(record, source, objectUrls, usedImageIds, onUnavailable) {
+  const container = document.createElement("div");
+  container.className = "listing-thumb";
+  const image = document.createElement("img");
+  image.alt = "";
+  image.loading = "lazy";
+  image.decoding = "async";
+  image.referrerPolicy = "no-referrer";
+  let attemptedRemote = false;
+
+  if (source.kind === "local") {
+    const url = objectUrls.acquire(source.imageId, source.blob);
+    if (url) {
+      image.src = url;
+      usedImageIds.add(source.imageId);
+    } else if (record.imageUrl) {
+      image.src = record.imageUrl;
+      attemptedRemote = true;
+    } else {
+      return null;
+    }
+  } else if (source.kind === "remote") {
+    image.src = source.url;
+    attemptedRemote = true;
+  } else {
+    return null;
+  }
+
+  image.addEventListener("error", () => {
+    if (!attemptedRemote && record.imageUrl) {
+      attemptedRemote = true;
+      image.src = record.imageUrl;
+      return;
+    }
+    // Neither the local Blob nor the remote URL is usable: degrade to the
+    // compact card instead of showing a broken-image placeholder.
+    delete record.localImage;
+    onUnavailable();
+  });
+  container.append(image);
+  return container;
+}
+
+
+export function createListingCard(record, context = {}) {
+  const objectUrls = context.objectUrls ?? imageObjectUrls;
+  const usedImageIds = context.usedImageIds ?? new Set();
+  const source = listingImageSource(record);
+  if (source.kind === "none") return createCompactCard(record);
+
+  const item = document.createElement("li");
+  item.className = "listing-card";
+  const title = listingTitle(record);
+  const link = createListingLink(record, title);
+  const titleElement = document.createElement("span");
+  titleElement.className = "listing-title";
+  titleElement.textContent = title;
+  link.append(titleElement);
+
+  const price = listingPrice(record);
+  if (price) {
+    const priceElement = document.createElement("span");
+    priceElement.className = "listing-price";
+    priceElement.textContent = price;
+    priceElement.title = price;
+    link.append(priceElement);
+  }
+
+  const thumbnail = listingThumbnail(
+    record,
+    source,
+    objectUrls,
+    usedImageIds,
+    () => {
+      const compact = createCompactCard(record);
+      if (item.parentNode) item.replaceWith(compact);
+    }
+  );
+  if (thumbnail === null) return createCompactCard(record);
+  link.append(thumbnail);
+  item.append(link, createDeleteButton(record));
+  return item;
+}
+
+
+async function loadInboxRows() {
+  const rows = await inbox.list();
+  return Promise.all(
+    rows.map(async (record) => {
+      if (!record.imageId) return record;
+      try {
+        const localImage = await inbox.getImage(record.imageId);
+        return localImage?.blob ? { ...record, localImage } : record;
+      } catch {
+        return record;
+      }
+    })
+  );
+}
+
+
 function renderInbox(rows) {
   const list = byId("inbox-list");
-  list.replaceChildren();
+  const usedImageIds = new Set();
+  const cards = rows.map((record) =>
+    createListingCard(record, {
+      objectUrls: imageObjectUrls,
+      usedImageIds,
+    })
+  );
+  list.replaceChildren(...cards);
+  imageObjectUrls.retain(usedImageIds);
   const empty = rows.length === 0;
   state.inboxCount = rows.length;
   byId("inbox-count").textContent = String(rows.length);
@@ -656,13 +927,11 @@ function renderInbox(rows) {
   if (clearButton) clearButton.hidden = empty;
   const footerEmpty = byId("inbox-footer-empty");
   if (footerEmpty) footerEmpty.hidden = !empty;
-  for (const record of rows) {
-    list.append(createListingCard(record));
-  }
 }
 
+
 const refreshInboxData = createInboxRefresher(
-  () => inbox.list(),
+  loadInboxRows,
   (rows) => renderInbox(rows)
 );
 
@@ -708,6 +977,219 @@ async function clearAllListings() {
   showMessage("Todas las publicaciones fueron eliminadas.", "ok");
 }
 
+function imageSyncQueueInstance() {
+  if (inbox === null) return null;
+  if (imageSyncQueue === null) {
+    imageSyncQueue = createImageSyncQueue({
+      inbox,
+      onAuthInvalid: handleImageAuthInvalid,
+      onStatusChange: (snapshot) => {
+        if (
+          snapshot.pending === 0 &&
+          snapshot.active === 0 &&
+          snapshot.retries === 0
+        ) {
+          void refreshInbox();
+        }
+      },
+    });
+  }
+  return imageSyncQueue;
+}
+
+
+function handleImageAuthInvalid() {
+  if (!state.imageApi) return;
+  const updated = {
+    ...state.imageApi,
+    enabled: false,
+    authInvalid: true,
+  };
+  state.imageApi = updated;
+  void inbox?.putSetting(IMAGE_API_SETTING_KEY, updated);
+  renderImageApiState();
+  setImageApiMessage(
+    "La credencial de la API fue rechazada. Importa de nuevo la conexión.",
+    "warning"
+  );
+}
+
+
+async function syncPendingImages() {
+  const connection = state.imageApi;
+  if (
+    inbox === null ||
+    !connection ||
+    !connection.enabled ||
+    connection.authInvalid
+  ) {
+    imageSyncQueue?.stop();
+    return;
+  }
+  const queue = imageSyncQueueInstance();
+  if (queue === null) return;
+  if (imageSyncConnection !== connection) {
+    queue.setConnection(connection);
+    imageSyncConnection = connection;
+  }
+  try {
+    queue.enqueueAll(await inbox.list());
+  } catch {
+    // Image synchronization is optional: inbox failures stay in their layer.
+  }
+}
+
+
+function setImageApiMessage(text, kind = "muted") {
+  const element = byId("image-api-message");
+  if (!element) return;
+  element.textContent = text;
+  element.dataset.kind = kind;
+  element.hidden = !text;
+}
+
+
+function renderImageApiState() {
+  const status = byId("image-api-status");
+  const enabled = byId("image-api-enabled");
+  const remove = byId("image-api-remove");
+  if (!status || !enabled || !remove) return;
+  const connection = state.imageApi;
+  const control = imageApiControlState(connection);
+  enabled.disabled = !control.canEnable;
+  enabled.checked = control.enabled;
+  remove.disabled = !connection;
+  if (!connection) {
+    status.textContent = "Sin vincular. La API de imágenes es opcional.";
+    return;
+  }
+  const stateText = connection.enabled ? "activada" : "desactivada";
+  const authText = connection.authInvalid ? " · credencial rechazada" : "";
+  status.textContent = `Vinculada: ${connection.device_id} · ${connection.api_base_url} · imágenes persistentes ${stateText}${authText}`;
+}
+
+
+async function loadImageApiState() {
+  if (inbox === null) {
+    state.imageApi = null;
+    renderImageApiState();
+    return;
+  }
+  try {
+    const stored = await inbox.getSetting(IMAGE_API_SETTING_KEY);
+    state.imageApi = canEnableImageApi(stored) ? stored : null;
+  } catch {
+    state.imageApi = null;
+  }
+  renderImageApiState();
+  if (state.imageApi?.enabled) {
+    void syncPendingImages();
+  }
+}
+
+
+async function importImageApiConnection() {
+  const entry = byId("image-api-json");
+  if (!entry) return;
+  let parsed;
+  try {
+    parsed = parseApiConnectionDocument(entry.value);
+  } catch (error) {
+    setImageApiMessage(error.message, "error");
+    return;
+  }
+  if (inbox === null) {
+    setImageApiMessage("El almacenamiento local no está disponible.", "error");
+    return;
+  }
+  const connection = { ...parsed, enabled: false, imported_at: Date.now() };
+  try {
+    await inbox.putSetting(IMAGE_API_SETTING_KEY, connection);
+  } catch {
+    setImageApiMessage("No se pudo guardar la vinculación.", "error");
+    return;
+  }
+  state.imageApi = connection;
+  imageSyncQueue?.stop();
+  imageSyncConnection = null;
+  entry.value = "";
+  setImageApiMessage(
+    "Conexión importada. Activa «Imágenes persistentes» si lo deseas.",
+    "success"
+  );
+  renderImageApiState();
+}
+
+
+async function setImageApiEnabled(event) {
+  const checkbox = event?.target ?? byId("image-api-enabled");
+  if (
+    !state.imageApi ||
+    !canEnableImageApi(state.imageApi) ||
+    state.imageApi.authInvalid ||
+    inbox === null
+  ) {
+    if (checkbox) checkbox.checked = false;
+    setImageApiMessage(
+      "Vincula primero la API de imágenes.", "warning"
+    );
+    return;
+  }
+  const updated = { ...state.imageApi, enabled: Boolean(checkbox?.checked) };
+  try {
+    await inbox.putSetting(IMAGE_API_SETTING_KEY, updated);
+  } catch {
+    if (checkbox) checkbox.checked = Boolean(state.imageApi.enabled);
+    setImageApiMessage("No se pudo actualizar la activación.", "error");
+    return;
+  }
+  state.imageApi = updated;
+  setImageApiMessage(
+    updated.enabled
+      ? "Imágenes persistentes activadas."
+      : "Imágenes persistentes desactivadas. Las imágenes locales se conservan.",
+    "success"
+  );
+  renderImageApiState();
+  if (updated.enabled) {
+    void syncPendingImages();
+  } else {
+    imageSyncQueue?.stop();
+  }
+}
+
+
+async function removeImageApiConnection() {
+  if (!state.imageApi) return;
+  const proceed =
+    typeof window.confirm === "function"
+      ? window.confirm(
+          "¿Eliminar la vinculación con la API de imágenes? " +
+            "No se revoca el token en Debian y no se borrarán las publicaciones ni las imágenes locales."
+        )
+      : true;
+  if (!proceed) return;
+  if (inbox === null) {
+    setImageApiMessage("El almacenamiento local no está disponible.", "error");
+    return;
+  }
+  try {
+    await inbox.deleteSetting(IMAGE_API_SETTING_KEY);
+  } catch {
+    setImageApiMessage("No se pudo eliminar la vinculación.", "error");
+    return;
+  }
+  state.imageApi = null;
+  imageSyncQueue?.stop();
+  imageSyncConnection = null;
+  setImageApiMessage(
+    "Vinculación eliminada. Las publicaciones e imágenes locales se conservan.",
+    "success"
+  );
+  renderImageApiState();
+}
+
+
 async function init() {
   setupViewportHeight(window, document);
   const support = isPushSupported();
@@ -722,13 +1204,21 @@ async function init() {
   registerInboxRefresh(window, document, () => {
     refreshInbox();
     renderStatusPage();
+    void syncPendingImages();
   });
   registerServiceWorkerMessages(
     globalThis.navigator?.serviceWorker,
-    () => refreshInbox()
+    () => {
+      refreshInbox();
+      void syncPendingImages();
+    }
   );
+  window.addEventListener("online", () => {
+    void syncPendingImages();
+  });
   refreshInbox();
   renderStatusPage();
+  await loadImageApiState();
 
   window.addEventListener("popstate", () => {
     setRoute(routeFromHash(location.hash));
@@ -738,6 +1228,9 @@ async function init() {
   byId("settings-back").addEventListener("click", backToHome);
   byId("status-back").addEventListener("click", backToHome);
   byId("clear-inbox-button").addEventListener("click", clearAllListings);
+  byId("image-api-import")?.addEventListener("click", importImageApiConnection);
+  byId("image-api-enabled")?.addEventListener("change", setImageApiEnabled);
+  byId("image-api-remove")?.addEventListener("click", removeImageApiConnection);
 
   const vapidReady = isVapidConfigured(VAPID_PUBLIC_KEY);
   byId("vapid-warning").hidden = vapidReady;

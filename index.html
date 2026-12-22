@@ -134,6 +134,36 @@
           </div>
         </section>
 
+        <section class="card" aria-labelledby="image-api-title">
+          <h2 id="image-api-title">Imágenes persistentes</h2>
+          <p class="hint">
+            Vinculación opcional con la API privada de imágenes de FBScraper en
+            Debian. Requiere una conexión privada disponible, por ejemplo
+            mediante Tailscale. Las notificaciones y las publicaciones siguen
+            funcionando sin esta vinculación.
+          </p>
+          <label for="image-api-json">Documento de conexión fbscraper-api v1</label>
+          <textarea
+            id="image-api-json"
+            rows="4"
+            spellcheck="false"
+            autocomplete="off"
+            placeholder='{"format":"fbscraper-api","version":1,...}'
+          ></textarea>
+          <div class="actions">
+            <button id="image-api-import" type="button">Vincular API de imágenes</button>
+            <button id="image-api-remove" type="button" disabled>
+              Eliminar vinculación
+            </button>
+          </div>
+          <label class="toggle-row">
+            <input id="image-api-enabled" type="checkbox" disabled />
+            Imágenes persistentes
+          </label>
+          <p id="image-api-status" class="hint">Sin vincular.</p>
+          <p id="image-api-message" class="message" role="status" hidden></p>
+        </section>
+
         <p class="hint privacy-note">
           La vinculación es manual. Esta aplicación no envía la suscripción a
           ningún servidor propio.

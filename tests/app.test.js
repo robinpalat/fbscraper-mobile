@@ -6,9 +6,14 @@ import {
   clearInboxIfConfirmed,
   computeGlobalStatus,
   createInboxRefresher,
+  createListingCard,
+  createObjectUrlRegistry,
+  imageApiControlState,
+  listingImageSource,
   listingLinkAttributes,
   listingPrice,
   listingTitle,
+  parseApiConnectionDocument,
   registerInboxRefresh,
   registerServiceWorkerMessages,
   routeFromHash,
@@ -229,4 +234,369 @@ test("inbox reads are serialized and a concurrent request is not lost", async ()
   resolvers.shift()(["two"]);
   await first;
   assert.deepEqual(rendered, [["one"], ["two"]]);
+});
+
+
+// ------------------------------------------- Phase 1 mobile API connection
+const CONNECTION_DOCUMENT = {
+  format: "fbscraper-api",
+  version: 1,
+  device_id: "dev-document",
+  api_base_url: "https://pc-casa.tail9ab4d5.ts.net",
+  token: "fbs1_test-token-value",
+};
+
+test("the API v1 connection document is parsed and validated", () => {
+  const parsed = parseApiConnectionDocument(CONNECTION_DOCUMENT);
+  assert.deepEqual(parsed, {
+    format: "fbscraper-api",
+    version: 1,
+    device_id: "dev-document",
+    api_base_url: "https://pc-casa.tail9ab4d5.ts.net",
+    token: "fbs1_test-token-value",
+  });
+  assert.deepEqual(
+    parseApiConnectionDocument(JSON.stringify(CONNECTION_DOCUMENT)),
+    parsed
+  );
+});
+
+test("invalid API connection documents are rejected", () => {
+  const invalid = [
+    "{not json",
+    "[]",
+    null,
+    { ...CONNECTION_DOCUMENT, format: "other" },
+    { ...CONNECTION_DOCUMENT, version: 2 },
+    { ...CONNECTION_DOCUMENT, api_base_url: "http://example.test" },
+    { ...CONNECTION_DOCUMENT, api_base_url: "not a url" },
+    { ...CONNECTION_DOCUMENT, api_base_url: "https://user:pass@example.test" },
+    { ...CONNECTION_DOCUMENT, token: "not-a-token" },
+    { ...CONNECTION_DOCUMENT, token: "fbs1_" },
+    { ...CONNECTION_DOCUMENT, device_id: "" },
+    { ...CONNECTION_DOCUMENT, device_id: "d".repeat(65) },
+  ];
+  for (const field of [
+    "format",
+    "version",
+    "device_id",
+    "api_base_url",
+    "token",
+  ]) {
+    const copy = { ...CONNECTION_DOCUMENT };
+    delete copy[field];
+    invalid.push(copy);
+  }
+  for (const document of invalid) {
+    assert.throws(() => parseApiConnectionDocument(document));
+  }
+});
+
+test("persistent images start disabled and require a valid connection", () => {
+  assert.deepEqual(imageApiControlState(null), {
+    canEnable: false,
+    enabled: false,
+  });
+  assert.deepEqual(imageApiControlState({}), {
+    canEnable: false,
+    enabled: false,
+  });
+  const valid = {
+    device_id: "dev-1",
+    api_base_url: "https://example.test",
+    token: "fbs1_test",
+  };
+  assert.deepEqual(imageApiControlState(valid), {
+    canEnable: true,
+    enabled: false,
+  });
+  assert.deepEqual(imageApiControlState({ ...valid, enabled: true }), {
+    canEnable: true,
+    enabled: true,
+  });
+  assert.equal(
+    imageApiControlState({ ...valid, token: "invalid" }).canEnable,
+    false
+  );
+  assert.equal(
+    imageApiControlState({ ...valid, api_base_url: "http://example.test" })
+      .canEnable,
+    false
+  );
+});
+
+
+// ------------------------------------------------ Phase 3 card rendering
+class FakeElement {
+  constructor(tagName) {
+    this.tagName = tagName;
+    this.children = [];
+    this.parentNode = null;
+    this.attributes = {};
+    this.listeners = {};
+    this.className = "";
+    this.textContent = "";
+    this.dataset = {};
+    this.src = "";
+  }
+  append(...children) {
+    for (const child of children) {
+      child.parentNode = this;
+      this.children.push(child);
+    }
+  }
+  setAttribute(name, value) {
+    this.attributes[name] = String(value);
+  }
+  getAttribute(name) {
+    return this.attributes[name] ?? null;
+  }
+  addEventListener(type, listener) {
+    this.listeners[type] = listener;
+  }
+  replaceWith(replacement) {
+    if (!this.parentNode) return;
+    const siblings = this.parentNode.children;
+    const index = siblings.indexOf(this);
+    if (index < 0) return;
+    siblings[index] = replacement;
+    replacement.parentNode = this.parentNode;
+    this.parentNode = null;
+  }
+  emit(type) {
+    this.listeners[type]?.();
+  }
+}
+
+function fakeDocument() {
+  return {
+    createElement: (tagName) => new FakeElement(tagName),
+  };
+}
+
+function findElement(root, predicate) {
+  if (predicate(root)) return root;
+  for (const child of root.children) {
+    const found = findElement(child, predicate);
+    if (found) return found;
+  }
+  return null;
+}
+
+function allElements(root) {
+  const result = [root];
+  for (const child of root.children) result.push(...allElements(child));
+  return result;
+}
+
+function fakeObjectUrls() {
+  const created = [];
+  const revoked = [];
+  let sequence = 0;
+  return {
+    created,
+    revoked,
+    api: {
+      createObjectURL(blob) {
+        sequence += 1;
+        const url = `blob:fake-${sequence}`;
+        created.push({ url, blob });
+        return url;
+      },
+      revokeObjectURL(url) {
+        revoked.push(url);
+      },
+    },
+  };
+}
+
+function withFakeDocument(callback) {
+  const previous = globalThis.document;
+  globalThis.document = fakeDocument();
+  try {
+    return callback();
+  } finally {
+    globalThis.document = previous;
+  }
+}
+
+test("local Blob has priority and is rendered through one object URL", () => {
+  const objectUrls = fakeObjectUrls();
+  const registry = createObjectUrlRegistry(objectUrls.api);
+  const record = {
+    id: "listing:1",
+    url: "https://www.facebook.com/marketplace/item/1",
+    title: "Título",
+    price: "10 €",
+    imageId: "a".repeat(64),
+    imageUrl: "https://cdn.example/1.jpg",
+    localImage: { blob: { kind: "blob" }, sha256: "a".repeat(64) },
+  };
+  assert.equal(listingImageSource(record).kind, "local");
+  withFakeDocument(() => {
+    const card = createListingCard(record, { objectUrls: registry });
+    const image = findElement(card, (element) => element.tagName === "img");
+    assert.equal(image.src, "blob:fake-1");
+    assert.equal(objectUrls.created.length, 1);
+    const title = findElement(
+      card,
+      (element) => element.className === "listing-title"
+    );
+    assert.equal(title.textContent, "Título");
+    const price = findElement(
+      card,
+      (element) => element.className === "listing-price"
+    );
+    assert.equal(price.textContent, "10 €");
+    assert.ok(card.className.includes("listing-card"));
+    assert.ok(!card.className.includes("compact"));
+    // The title, price and square image keep this order inside the link.
+    const link = findElement(
+      card,
+      (element) => element.className === "listing-link"
+    );
+    assert.deepEqual(
+      link.children.map((child) => child.className),
+      ["listing-title", "listing-price", "listing-thumb"]
+    );
+  });
+});
+
+test("remote image is used when no local Blob exists, and old records stay compatible", () => {
+  const registry = createObjectUrlRegistry(fakeObjectUrls().api);
+  const record = {
+    id: "listing:2",
+    url: "https://www.facebook.com/marketplace/item/2",
+    title: "Antigua",
+    imageUrl: "https://cdn.example/2.jpg",
+  };
+  assert.equal(listingImageSource(record).kind, "remote");
+  withFakeDocument(() => {
+    const card = createListingCard(record, { objectUrls: registry });
+    assert.ok(!card.className.includes("compact"));
+    const image = findElement(card, (element) => element.tagName === "img");
+    assert.equal(image.src, "https://cdn.example/2.jpg");
+  });
+});
+
+test("a record without any image renders the compact card without placeholders", () => {
+  const registry = createObjectUrlRegistry(fakeObjectUrls().api);
+  const record = {
+    id: "listing:3",
+    url: "https://www.facebook.com/marketplace/item/3",
+    title: "Sin imagen",
+  };
+  withFakeDocument(() => {
+    const card = createListingCard(record, { objectUrls: registry });
+    assert.ok(card.className.includes("compact"));
+    assert.equal(
+      findElement(
+        card,
+        (element) => element.className === "listing-thumb"
+      ),
+      null
+    );
+    assert.equal(
+      findElement(card, (element) => element.className === "compact-icon")
+        .tagName,
+      "img"
+    );
+    assert.equal(
+      findElement(card, (element) => element.className.includes("compact-title"))
+        .textContent,
+      "Sin imagen"
+    );
+    assert.equal(
+      findElement(
+        card,
+        (element) =>
+          element.tagName === "button" &&
+          element.getAttribute("aria-label") === "Eliminar publicación"
+      ).tagName,
+      "button"
+    );
+    assert.equal(allElements(card).some((element) => element.textContent.includes("imagen no disponible")), false);
+    assert.equal(allElements(card).some((element) => element.className === "placeholder"), false);
+  });
+});
+
+test("a compact card becomes a full card when a local image arrives", () => {
+  const registry = createObjectUrlRegistry(fakeObjectUrls().api);
+  const base = {
+    id: "listing:4",
+    url: "https://www.facebook.com/marketplace/item/4",
+    title: "Transición",
+    price: "5 €",
+  };
+  withFakeDocument(() => {
+    const compact = createListingCard(base, { objectUrls: registry });
+    assert.ok(compact.className.includes("compact"));
+    const full = createListingCard(
+      {
+        ...base,
+        imageId: "b".repeat(64),
+        localImage: { blob: { kind: "blob" }, sha256: "b".repeat(64) },
+      },
+      { objectUrls: registry }
+    );
+    assert.ok(!full.className.includes("compact"));
+    assert.equal(
+      findElement(full, (element) => element.className === "listing-price")
+        .textContent,
+      "5 €"
+    );
+    assert.equal(
+      findElement(full, (element) => element.tagName === "img").src,
+      "blob:fake-1"
+    );
+  });
+});
+
+test("failed local and remote images degrade to the compact card", () => {
+  const registry = createObjectUrlRegistry(fakeObjectUrls().api);
+  const record = {
+    id: "listing:5",
+    url: "https://www.facebook.com/marketplace/item/5",
+    title: "Fallback",
+    price: "7 €",
+    imageId: "c".repeat(64),
+    imageUrl: "https://cdn.example/5.jpg",
+    localImage: { blob: { kind: "blob" }, sha256: "c".repeat(64) },
+  };
+  withFakeDocument(() => {
+    const card = createListingCard(record, { objectUrls: registry });
+    const parent = new FakeElement("div");
+    parent.append(card);
+    const image = findElement(card, (element) => element.tagName === "img");
+    image.emit("error");
+    assert.equal(image.src, "https://cdn.example/5.jpg");
+    image.emit("error");
+    assert.ok(parent.children[0].className.includes("compact"));
+    assert.equal(
+      findElement(parent.children[0], (element) => element.className.includes("compact-title"))
+        .textContent,
+      "Fallback"
+    );
+    assert.equal(record.price, "7 €");
+  });
+});
+
+test("object URLs are reused and revoked only when no longer used", () => {
+  const fake = fakeObjectUrls();
+  const registry = createObjectUrlRegistry(fake.api);
+  const blob = { kind: "blob" };
+  const first = registry.acquire("image-1", blob);
+  const again = registry.acquire("image-1", blob);
+  assert.equal(first, again);
+  assert.equal(fake.created.length, 1);
+
+  const second = registry.acquire("image-2", blob);
+  registry.retain(new Set(["image-1"]));
+  assert.deepEqual(fake.revoked, [second]);
+  assert.equal(registry.get("image-1"), first);
+  assert.equal(registry.get("image-2"), null);
+
+  registry.retain(new Set());
+  assert.deepEqual(fake.revoked, [second, first]);
+  assert.equal(registry.size(), 0);
 });

@@ -52,11 +52,17 @@ test("home shows only the inbox; settings and status keep the rest", () => {
     "device-title",
     "notifications-title",
     "pairing-title",
+    "image-api-title",
   ]) {
     assert.doesNotMatch(home, new RegExp(`id="${id}"`));
   }
 
-  for (const id of ["device-title", "notifications-title", "pairing-title"]) {
+  for (const id of [
+    "device-title",
+    "notifications-title",
+    "pairing-title",
+    "image-api-title",
+  ]) {
     assert.match(settings, new RegExp(`id="${id}"`));
   }
 
@@ -72,6 +78,7 @@ test("home shows only the inbox; settings and status keep the rest", () => {
   assert.match(html, /id="settings-button"/);
   assert.match(html, /id="status-button"/);
   assert.match(html, /id="clear-inbox-button"/);
+  assert.match(html, /id="image-api-enabled" type="checkbox" disabled/);
 });
 
 test("every local asset referenced by index.html exists", () => {

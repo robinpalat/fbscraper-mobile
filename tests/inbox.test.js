@@ -459,3 +459,137 @@ test("the memory backend keeps the same persisted semantics", async () => {
   assert.equal(await second.remove("listing:51"), true);
   assert.equal((await first.list()).length, 0);
 });
+
+// ------------------------------------------------- Phase 1 (mobile) storage
+function rawOpen(factory, name, version, upgrade) {
+  return new Promise((resolve, reject) => {
+    const request = factory.open(name, version);
+    request.onupgradeneeded = () => upgrade?.(request.result);
+    request.onsuccess = () => resolve(request.result);
+    request.onerror = () => reject(request.error);
+  });
+}
+
+function rawTransaction(database, stores, mode, operation) {
+  return new Promise((resolve, reject) => {
+    const transaction = database.transaction(stores, mode);
+    operation(transaction);
+    transaction.oncomplete = () => resolve();
+    transaction.onabort = () => reject(transaction.error);
+  });
+}
+
+test("IndexedDB v1 listings survive the v2 upgrade", async () => {
+  const factory = new IDBFactory();
+  const dbName = "migration-v2-test";
+  const legacy = await rawOpen(factory, dbName, 1, (database) => {
+    const store = database.createObjectStore("listings", { keyPath: "id" });
+    store.createIndex("url", "url", { unique: true });
+    store.createIndex("receivedAt", "receivedAt");
+  });
+  await rawTransaction(legacy, "listings", "readwrite", (transaction) => {
+    transaction.objectStore("listings").add({
+      id: "listing:1",
+      url: "https://www.facebook.com/marketplace/item/1",
+      title: "Registro antiguo",
+      imageUrl: "https://scontent.example/1.jpg",
+      receivedAt: 1,
+    });
+  });
+  legacy.close();
+
+  const inbox = Inbox.createInbox(
+    Inbox.createIndexedDbBackend(factory, { dbName })
+  );
+  const rows = await inbox.list();
+  assert.deepEqual(rows, [
+    {
+      id: "listing:1",
+      url: "https://www.facebook.com/marketplace/item/1",
+      title: "Registro antiguo",
+      imageUrl: "https://scontent.example/1.jpg",
+      receivedAt: 1,
+    },
+  ]);
+  assert.equal(await inbox.getSetting("imageApi"), null);
+  assert.equal(await inbox.getImage("0".repeat(64)), null);
+
+  const connection = {
+    device_id: "dev-1",
+    api_base_url: "https://pc-casa.tail9ab4d5.ts.net",
+    token: "fbs1_test",
+    enabled: false,
+  };
+  await inbox.putSetting("imageApi", connection);
+  assert.deepEqual(await inbox.getSetting("imageApi"), connection);
+});
+
+test("API configuration and image blobs persist independently of listings", async () => {
+  const factory = new IDBFactory();
+  const dbName = "independent-stores-test";
+  const first = Inbox.createInbox(
+    Inbox.createIndexedDbBackend(factory, { dbName })
+  );
+  await first.save({
+    listingId: 301,
+    url: `${FACEBOOK}301/`,
+    receivedAt: 10,
+  });
+  const blob = new Blob([new Uint8Array([1, 2, 3, 4])], {
+    type: "image/webp",
+  });
+  const image = {
+    imageId: "a".repeat(64),
+    blob,
+    mimeType: "image/webp",
+    sizeBytes: 4,
+    sha256: "a".repeat(64),
+    storedAt: 1234,
+  };
+  await first.putImage(image);
+  await first.putSetting("imageApi", {
+    deviceId: "dev-1",
+    apiBaseUrl: "https://example.test",
+    token: "fbs1_test",
+    enabled: true,
+  });
+
+  const second = Inbox.createInbox(
+    Inbox.createIndexedDbBackend(factory, { dbName })
+  );
+  assert.equal((await second.list()).length, 1);
+  assert.equal((await second.getSetting("imageApi")).enabled, true);
+  const stored = await second.getImage(image.imageId);
+  assert.equal(stored.mimeType, "image/webp");
+  assert.equal(stored.sizeBytes, 4);
+  assert.equal(stored.sha256, image.sha256);
+  assert.deepEqual(
+    Array.from(new Uint8Array(await stored.blob.arrayBuffer())),
+    [1, 2, 3, 4]
+  );
+
+  await second.deleteSetting("imageApi");
+  assert.equal(await second.getSetting("imageApi"), null);
+  assert.equal((await second.list()).length, 1, "listings are preserved");
+  assert.ok(await second.getImage(image.imageId), "images are preserved");
+  assert.equal(await second.deleteImage(image.imageId), true);
+  assert.equal(await second.getImage(image.imageId), null);
+  assert.equal(await second.deleteImage(image.imageId), false);
+});
+
+test("image metadata fields are optional on listings", async () => {
+  const inbox = indexedInbox();
+  await inbox.save({
+    listingId: 302,
+    url: `${FACEBOOK}302/`,
+    imageId: "b".repeat(64),
+    imageStatus: "pending",
+    imageUpdatedAt: 55,
+    imageError: "network",
+  });
+  const [row] = await inbox.list();
+  assert.equal(row.imageId, "b".repeat(64));
+  assert.equal(row.imageStatus, "pending");
+  assert.equal(row.imageUpdatedAt, 55);
+  assert.equal(row.imageError, "network");
+});
