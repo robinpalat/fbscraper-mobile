@@ -611,6 +611,20 @@ textarea {
   accent-color: var(--accent);
 }
 
+.advanced-options {
+  margin-top: 10px;
+}
+
+.advanced-options > summary {
+  cursor: pointer;
+  color: var(--muted);
+  font-size: 0.9rem;
+}
+
+.advanced-options[open] > summary {
+  margin-bottom: 8px;
+}
+
 input[type="text"]:focus-visible,
 button:focus-visible {
   outline: 2px solid var(--accent);

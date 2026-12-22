@@ -9,10 +9,12 @@ import {
   createListingCard,
   createObjectUrlRegistry,
   imageApiControlState,
+  imageApiStatusText,
   listingImageSource,
   listingLinkAttributes,
   listingPrice,
   listingTitle,
+  pairingStatusText,
   parseApiConnectionDocument,
   registerInboxRefresh,
   registerServiceWorkerMessages,
@@ -599,4 +601,55 @@ test("object URLs are reused and revoked only when no longer used", () => {
   registry.retain(new Set());
   assert.deepEqual(fake.revoked, [second, first]);
   assert.equal(registry.size(), 0);
+});
+
+
+test("image API status messages are human and never expose technical state", () => {
+  const messages = [
+    imageApiStatusText(null),
+    imageApiStatusText({ device_id: "dev-1", api_base_url: "https://example.test", token: "fbs1_x", enabled: false }),
+    imageApiStatusText({ device_id: "dev-1", api_base_url: "https://example.test", token: "fbs1_x", enabled: true }),
+    imageApiStatusText({ device_id: "dev-1", api_base_url: "https://example.test", token: "fbs1_x", enabled: false, authInvalid: true }),
+  ];
+  for (const message of messages) {
+    for (const forbidden of ["401", "authInvalid", "pending", "missing", "failed", "device_id", "api_base_url", "fbs1_", "https://"]) {
+      assert.equal(message.includes(forbidden), false, `${forbidden}: ${message}`);
+    }
+  }
+  assert.match(messages[0], /Sin conectar/);
+  assert.match(messages[1], /Activa la descarga automática/);
+  assert.match(messages[2], /Las imágenes se guardarán/);
+  assert.match(messages[3], /ya no tiene acceso/);
+});
+
+
+test("pairing status text is human and hides protocol details", () => {
+  const messages = [
+    pairingStatusText({ phase: "claiming" }),
+    pairingStatusText({ phase: "waiting" }),
+    pairingStatusText({ phase: "connected" }),
+    pairingStatusText({ phase: "rejected" }),
+    pairingStatusText({ phase: "expired" }),
+    pairingStatusText({ phase: "cancelled" }),
+    pairingStatusText({ phase: "error", last_error: "Sin conexión con el ordenador." }),
+  ];
+  for (const message of messages) {
+    for (const forbidden of [
+      "claim_secret",
+      "pairing_id",
+      "token_hash",
+      "fbs1_",
+      "api_base_url",
+      "401",
+      "pending",
+      "missing",
+      "failed",
+    ]) {
+      assert.equal(message.includes(forbidden), false, `${forbidden}: ${message}`);
+    }
+  }
+  assert.match(messages[0], /Conectando/);
+  assert.match(messages[1], /Esperando autorización/);
+  assert.match(messages[2], /Teléfono conectado/);
+  assert.match(messages[4], /caducado/);
 });

@@ -135,33 +135,66 @@
         </section>
 
         <section class="card" aria-labelledby="image-api-title">
-          <h2 id="image-api-title">Imágenes persistentes</h2>
+          <h2 id="image-api-title">Imágenes en el teléfono</h2>
           <p class="hint">
-            Vinculación opcional con la API privada de imágenes de FBScraper en
-            Debian. Requiere una conexión privada disponible, por ejemplo
-            mediante Tailscale. Las notificaciones y las publicaciones siguen
-            funcionando sin esta vinculación.
+            Conserva las imágenes de tus publicaciones para verlas aunque el
+            ordenador no esté disponible.
           </p>
-          <label for="image-api-json">Documento de conexión fbscraper-api v1</label>
-          <textarea
-            id="image-api-json"
-            rows="4"
-            spellcheck="false"
-            autocomplete="off"
-            placeholder='{"format":"fbscraper-api","version":1,...}'
-          ></textarea>
-          <div class="actions">
-            <button id="image-api-import" type="button">Vincular API de imágenes</button>
-            <button id="image-api-remove" type="button" disabled>
-              Eliminar vinculación
+          <p id="image-api-status" class="hint">
+            Sin conectar. Puedes seguir viendo tus publicaciones.
+          </p>
+          <div id="image-pairing-start-box" class="actions">
+            <button id="image-pairing-start" type="button">
+              Conectar con el ordenador
             </button>
           </div>
+          <div id="image-pairing-form" hidden>
+            <label for="image-pairing-code">Código de conexión</label>
+            <input
+              id="image-pairing-code"
+              type="text"
+              autocomplete="off"
+              spellcheck="false"
+              placeholder="Pega el código que aparece en FBScraper"
+            />
+            <div class="actions">
+              <button id="image-pairing-connect" type="button">Conectar</button>
+              <button id="image-pairing-cancel" type="button">Cancelar</button>
+            </div>
+          </div>
+          <p id="image-pairing-message" class="hint"></p>
           <label class="toggle-row">
             <input id="image-api-enabled" type="checkbox" disabled />
-            Imágenes persistentes
+            Descargar imágenes automáticamente
           </label>
-          <p id="image-api-status" class="hint">Sin vincular.</p>
-          <p id="image-api-message" class="message" role="status" hidden></p>
+          <p class="hint">
+            Se descargarán cuando haya conexión con el ordenador.
+          </p>
+
+          <details class="advanced-options">
+            <summary>Opciones avanzadas</summary>
+            <p class="hint">
+              Vinculación manual mediante el documento de conexión. Úsala solo
+              para administración o compatibilidad.
+            </p>
+            <label for="image-api-json">Documento de conexión</label>
+            <textarea
+              id="image-api-json"
+              rows="4"
+              spellcheck="false"
+              autocomplete="off"
+              placeholder='Documento de conexión generado por FBScraper'
+            ></textarea>
+            <div class="actions">
+              <button id="image-api-import" type="button">
+                Vincular manualmente
+              </button>
+              <button id="image-api-remove" type="button" disabled>
+                Eliminar vinculación
+              </button>
+            </div>
+            <p id="image-api-message" class="message" role="status" hidden></p>
+          </details>
         </section>
 
         <p class="hint privacy-note">

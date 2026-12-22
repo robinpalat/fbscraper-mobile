@@ -165,3 +165,34 @@ test("the vendored QR encoder is present with its MIT notice", () => {
   assert.match(vendor, /MIT/);
   assert.match(vendor, /Kazuhiko Arase/);
 });
+
+test("image API settings keep technical details inside advanced options", () => {
+  const html = read("index.html");
+  const start = html.indexOf('id="image-api-title"');
+  const end = html.indexOf('class="hint privacy-note"');
+  const section = html.slice(start, end);
+  assert.match(section, /Imágenes en el teléfono/);
+  assert.match(section, /Descargar imágenes automáticamente/);
+  for (const pairingId of [
+    'image-pairing-start',
+    'image-pairing-code',
+    'image-pairing-connect',
+    'image-pairing-cancel',
+  ]) {
+    assert.match(section, new RegExp(`id="${pairingId}"`));
+  }
+  const advancedAt = section.indexOf('<details class="advanced-options">');
+  const jsonAt = section.indexOf('id="image-api-json"');
+  assert.ok(advancedAt >= 0, "advanced options are missing");
+  assert.ok(jsonAt > advancedAt, "manual import must be inside advanced options");
+  const normal = section.slice(0, advancedAt);
+  for (const forbidden of [
+    "device_id",
+    "api_base_url",
+    "fbs1_",
+    "Documento de conexión fbscraper-api",
+    "<textarea",
+  ]) {
+    assert.equal(normal.includes(forbidden), false, forbidden);
+  }
+});

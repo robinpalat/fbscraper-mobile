@@ -23,6 +23,7 @@ import {
   pairingArtifacts,
 } from "./subscription.js";
 import { createImageSyncQueue } from "./image-sync.js";
+import { createPairingManager } from "./pairing.js";
 
 const state = {
   registration: null,
@@ -39,6 +40,7 @@ const IMAGE_API_SETTING_KEY = "imageApi";
 let serviceWorkerUpdates = null;
 let imageSyncQueue = null;
 let imageSyncConnection = null;
+let pairingManager = null;
 
 const ROUTES = Object.freeze(["home", "settings", "status"]);
 
@@ -195,6 +197,45 @@ export function imageApiControlState(connection) {
     canEnable,
     enabled: Boolean(canEnable && connection.enabled),
   };
+}
+
+
+export function imageApiStatusText(connection) {
+  if (!connection) {
+    return "Sin conectar. Puedes seguir viendo tus publicaciones.";
+  }
+  if (connection.authInvalid) {
+    return "Este teléfono ya no tiene acceso. Vuelve a conectarlo desde el ordenador.";
+  }
+  return connection.enabled
+    ? "Teléfono conectado. Las imágenes se guardarán en este teléfono."
+    : "Teléfono conectado. Activa la descarga automática para conservar las imágenes.";
+}
+
+
+export function pairingStatusText(snapshot) {
+  switch (snapshot?.phase) {
+    case "claiming":
+      return "Conectando…";
+    case "waiting":
+      return "Esperando autorización en el ordenador…";
+    case "connected":
+      return "Teléfono conectado.";
+    case "rejected":
+      return "El ordenador rechazó la conexión.";
+    case "expired":
+      return "La conexión ha caducado. Pide un código nuevo en el ordenador.";
+    case "cancelled":
+    case "origin_cancelled":
+      return "Conexión cancelada.";
+    case "error":
+      return (
+        snapshot?.last_error ||
+        "No se pudo conectar. Comprueba la conexión e inténtalo de nuevo."
+      );
+    default:
+      return "";
+  }
 }
 
 
@@ -1008,10 +1049,6 @@ function handleImageAuthInvalid() {
   state.imageApi = updated;
   void inbox?.putSetting(IMAGE_API_SETTING_KEY, updated);
   renderImageApiState();
-  setImageApiMessage(
-    "La credencial de la API fue rechazada. Importa de nuevo la conexión.",
-    "warning"
-  );
 }
 
 
@@ -1040,6 +1077,126 @@ async function syncPendingImages() {
 }
 
 
+function pairingManagerInstance() {
+  if (inbox === null) return null;
+  if (pairingManager === null) {
+    pairingManager = createPairingManager({
+      inbox,
+      confirmOrigin: async (parsed) => {
+        if (typeof window.confirm !== "function") return true;
+        return window.confirm(
+          `Vas a conectar con «${parsed.hostname}». ` +
+            "Comprueba que es tu ordenador. ¿Continuar?"
+        );
+      },
+      onStateChange: (snapshot) => {
+        renderPairingState(snapshot);
+        if (snapshot.phase === "connected") {
+          void loadImageApiState();
+        }
+      },
+    });
+  }
+  return pairingManager;
+}
+
+
+function renderPairingState(snapshot) {
+  const form = byId("image-pairing-form");
+  const start = byId("image-pairing-start");
+  const message = byId("image-pairing-message");
+  if (!form || !start || !message) return;
+  const phase = snapshot?.phase || "idle";
+  const pending =
+    phase === "claiming" ||
+    phase === "waiting" ||
+    (phase === "error" && (snapshot?.has_pairing || snapshot?.attempts > 0));
+  start.hidden = Boolean(state.imageApi) || pending || phase === "connected";
+  form.hidden = !pending;
+  message.textContent = pairingStatusText(snapshot);
+}
+
+
+async function resumePairing() {
+  const manager = pairingManagerInstance();
+  if (manager === null) return;
+  await manager.load();
+  await manager.resume();
+}
+
+
+async function startPairing() {
+  const form = byId("image-pairing-form");
+  const entry = byId("image-pairing-code");
+  if (!form || !entry) return;
+  form.hidden = false;
+  entry.focus();
+  entry.value = "";
+  const message = byId("image-pairing-message");
+  if (message) message.textContent = "";
+}
+
+
+async function connectPairing() {
+  const entry = byId("image-pairing-code");
+  const button = byId("image-pairing-connect");
+  if (!entry) return;
+  const invitation = entry.value.trim();
+  if (!invitation) {
+    const message = byId("image-pairing-message");
+    if (message) message.textContent = "Pega el código que aparece en el ordenador.";
+    return;
+  }
+  const manager = pairingManagerInstance();
+  if (manager === null) {
+    const message = byId("image-pairing-message");
+    if (message) message.textContent = "El almacenamiento local no está disponible.";
+    return;
+  }
+  if (button) button.sensitive = false;
+  try {
+    const deviceId = byId("device-id")?.textContent || "";
+    const deviceName =
+      byId("device-name")?.value.trim() || "Teléfono Android";
+    const result = await manager.connect(invitation, {
+      deviceId,
+      deviceName,
+    });
+    if (result.phase !== "origin_cancelled") entry.value = "";
+  } catch (error) {
+    const message = byId("image-pairing-message");
+    if (message) {
+      message.textContent =
+        error?.code === "pairing_pending"
+          ? "Ya hay una conexión pendiente. Cancélala antes de usar otro código."
+          : "El código no es válido. Revisa que lo hayas pegado completo.";
+    }
+  } finally {
+    if (button) button.sensitive = true;
+  }
+}
+
+
+async function cancelPairing() {
+  const manager = pairingManagerInstance();
+  if (manager === null) return;
+  await manager.cancel();
+}
+
+
+async function cancelPairingIfPending() {
+  if (pairingManager === null) return;
+  const snapshot = pairingManager.snapshot();
+  if (
+    snapshot.phase === "claiming" ||
+    snapshot.phase === "waiting" ||
+    snapshot.phase === "error"
+  ) {
+    await pairingManager.cancel();
+  }
+}
+
+
 function setImageApiMessage(text, kind = "muted") {
   const element = byId("image-api-message");
   if (!element) return;
@@ -1059,13 +1216,7 @@ function renderImageApiState() {
   enabled.disabled = !control.canEnable;
   enabled.checked = control.enabled;
   remove.disabled = !connection;
-  if (!connection) {
-    status.textContent = "Sin vincular. La API de imágenes es opcional.";
-    return;
-  }
-  const stateText = connection.enabled ? "activada" : "desactivada";
-  const authText = connection.authInvalid ? " · credencial rechazada" : "";
-  status.textContent = `Vinculada: ${connection.device_id} · ${connection.api_base_url} · imágenes persistentes ${stateText}${authText}`;
+  status.textContent = imageApiStatusText(connection);
 }
 
 
@@ -1112,9 +1263,10 @@ async function importImageApiConnection() {
   state.imageApi = connection;
   imageSyncQueue?.stop();
   imageSyncConnection = null;
+  await cancelPairingIfPending();
   entry.value = "";
   setImageApiMessage(
-    "Conexión importada. Activa «Imágenes persistentes» si lo deseas.",
+    "Conexión guardada. Activa la descarga automática si lo deseas.",
     "success"
   );
   renderImageApiState();
@@ -1123,6 +1275,7 @@ async function importImageApiConnection() {
 
 async function setImageApiEnabled(event) {
   const checkbox = event?.target ?? byId("image-api-enabled");
+  const status = byId("image-api-status");
   if (
     !state.imageApi ||
     !canEnableImageApi(state.imageApi) ||
@@ -1130,9 +1283,9 @@ async function setImageApiEnabled(event) {
     inbox === null
   ) {
     if (checkbox) checkbox.checked = false;
-    setImageApiMessage(
-      "Vincula primero la API de imágenes.", "warning"
-    );
+    if (status) {
+      status.textContent = "Conecta primero el teléfono con el ordenador.";
+    }
     return;
   }
   const updated = { ...state.imageApi, enabled: Boolean(checkbox?.checked) };
@@ -1140,16 +1293,12 @@ async function setImageApiEnabled(event) {
     await inbox.putSetting(IMAGE_API_SETTING_KEY, updated);
   } catch {
     if (checkbox) checkbox.checked = Boolean(state.imageApi.enabled);
-    setImageApiMessage("No se pudo actualizar la activación.", "error");
+    if (status) {
+      status.textContent = "No se pudo guardar el cambio. Inténtalo de nuevo.";
+    }
     return;
   }
   state.imageApi = updated;
-  setImageApiMessage(
-    updated.enabled
-      ? "Imágenes persistentes activadas."
-      : "Imágenes persistentes desactivadas. Las imágenes locales se conservan.",
-    "success"
-  );
   renderImageApiState();
   if (updated.enabled) {
     void syncPendingImages();
@@ -1164,8 +1313,8 @@ async function removeImageApiConnection() {
   const proceed =
     typeof window.confirm === "function"
       ? window.confirm(
-          "¿Eliminar la vinculación con la API de imágenes? " +
-            "No se revoca el token en Debian y no se borrarán las publicaciones ni las imágenes locales."
+          "¿Eliminar la conexión de este teléfono? " +
+            "No se borrarán las publicaciones ni las imágenes guardadas."
         )
       : true;
   if (!proceed) return;
@@ -1182,10 +1331,7 @@ async function removeImageApiConnection() {
   state.imageApi = null;
   imageSyncQueue?.stop();
   imageSyncConnection = null;
-  setImageApiMessage(
-    "Vinculación eliminada. Las publicaciones e imágenes locales se conservan.",
-    "success"
-  );
+  await cancelPairingIfPending();
   renderImageApiState();
 }
 
@@ -1205,6 +1351,7 @@ async function init() {
     refreshInbox();
     renderStatusPage();
     void syncPendingImages();
+    void resumePairing();
   });
   registerServiceWorkerMessages(
     globalThis.navigator?.serviceWorker,
@@ -1215,10 +1362,12 @@ async function init() {
   );
   window.addEventListener("online", () => {
     void syncPendingImages();
+    void resumePairing();
   });
   refreshInbox();
   renderStatusPage();
   await loadImageApiState();
+  void resumePairing();
 
   window.addEventListener("popstate", () => {
     setRoute(routeFromHash(location.hash));
@@ -1231,6 +1380,9 @@ async function init() {
   byId("image-api-import")?.addEventListener("click", importImageApiConnection);
   byId("image-api-enabled")?.addEventListener("change", setImageApiEnabled);
   byId("image-api-remove")?.addEventListener("click", removeImageApiConnection);
+  byId("image-pairing-start")?.addEventListener("click", startPairing);
+  byId("image-pairing-connect")?.addEventListener("click", connectPairing);
+  byId("image-pairing-cancel")?.addEventListener("click", cancelPairing);
 
   const vapidReady = isVapidConfigured(VAPID_PUBLIC_KEY);
   byId("vapid-warning").hidden = vapidReady;
