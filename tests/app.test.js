@@ -2,14 +2,19 @@ import test from "node:test";
 import assert from "node:assert/strict";
 
 import "../src/inbox-core.js";
+import { createImageSyncQueue } from "../src/image-sync.js";
 import {
   clearInboxIfConfirmed,
   computeGlobalStatus,
   createInboxRefresher,
   createListingCard,
   createObjectUrlRegistry,
+  canStartImageSync,
+  createImageSyncStarter,
+  fetchImageSyncPermission,
   imageApiControlState,
   imageApiStatusText,
+  imageSyncPermissionFromStatus,
   listingImageSource,
   listingLinkAttributes,
   listingPrice,
@@ -652,4 +657,183 @@ test("pairing status text is human and hides protocol details", () => {
   assert.match(messages[1], /Esperando autorización/);
   assert.match(messages[2], /Teléfono conectado/);
   assert.match(messages[4], /caducado/);
+});
+
+
+test("image synchronization requires both the local toggle and Push permission", () => {
+  const connection = {
+    device_id: "dev-1",
+    api_base_url: "https://example.test",
+    token: "fbs1_test",
+    enabled: true,
+  };
+  assert.equal(
+    imageSyncPermissionFromStatus({
+      channel: "push",
+      image_sync_allowed: true,
+    }),
+    true
+  );
+  assert.equal(
+    imageSyncPermissionFromStatus({
+      channel: "telegram",
+      image_sync_allowed: false,
+    }),
+    false
+  );
+  assert.equal(
+    imageSyncPermissionFromStatus({
+      channel: "push",
+      image_sync_allowed: false,
+    }),
+    false
+  );
+  assert.equal(canStartImageSync(connection, { channel: "push", image_sync_allowed: true }), true);
+  assert.equal(canStartImageSync(connection, { channel: "telegram", image_sync_allowed: false }), false);
+  assert.equal(canStartImageSync({ ...connection, enabled: false }, { channel: "push", image_sync_allowed: true }), false);
+  assert.equal(canStartImageSync(null, { channel: "push", image_sync_allowed: true }), false);
+});
+
+test("image sync starter stops for Telegram and resumes with the same connection", async () => {
+  const Inbox = globalThis.FBScraperInbox;
+  const inbox = Inbox.createInbox(Inbox.createMemoryBackend());
+  await inbox.save({
+    listingId: 9001,
+    url: "https://www.facebook.com/marketplace/item/9001/",
+    receivedAt: 1,
+  });
+  const connection = {
+    device_id: "dev-resume",
+    api_base_url: "https://api.example.test",
+    token: "fbs1_resume",
+    enabled: true,
+  };
+  let allowed = true;
+  let fetchCalls = 0;
+  const queue = createImageSyncQueue({
+    inbox,
+    permissionCheck: async () => allowed,
+    fetchImpl: async () => {
+      fetchCalls += 1;
+      return {
+        status: 200,
+        ok: true,
+        headers: { get: () => null },
+        async json() {
+          return { status: "pending" };
+        },
+      };
+    },
+  });
+  const starter = createImageSyncStarter({
+    getQueue: () => queue,
+    getConnection: () => connection,
+    gate: async () => allowed,
+    listRecords: () => inbox.list(),
+  });
+
+  await starter();
+  await queue.waitForIdle();
+  const afterPush = fetchCalls;
+  assert.ok(afterPush > 0);
+
+  allowed = false;
+  await starter();
+  assert.equal((await queue.snapshot()).enabled, false);
+
+  allowed = true;
+  await starter();
+  await queue.waitForIdle();
+  assert.ok(fetchCalls > afterPush, "the same connection resumed the queue");
+});
+
+test("image sync starter fails closed on a status error and recovers later", async () => {
+  const Inbox = globalThis.FBScraperInbox;
+  const inbox = Inbox.createInbox(Inbox.createMemoryBackend());
+  await inbox.save({
+    listingId: 9002,
+    url: "https://www.facebook.com/marketplace/item/9002/",
+    receivedAt: 1,
+  });
+  const connection = { enabled: true, api_base_url: "https://api.example.test", token: "fbs1_x" };
+  let gateMode = "error";
+  let fetchCalls = 0;
+  const queue = createImageSyncQueue({
+    inbox,
+    permissionCheck: async () => gateMode === "allow",
+    fetchImpl: async () => {
+      fetchCalls += 1;
+      return {
+        status: 200,
+        ok: true,
+        headers: { get: () => null },
+        async json() {
+          return { status: "pending" };
+        },
+      };
+    },
+  });
+  const starter = createImageSyncStarter({
+    getQueue: () => queue,
+    getConnection: () => connection,
+    gate: async () => {
+      if (gateMode === "error") throw new Error("offline");
+      return gateMode === "allow";
+    },
+    listRecords: () => inbox.list(),
+  });
+
+  await starter();
+  assert.equal(fetchCalls, 0);
+  assert.equal((await queue.snapshot()).enabled, false);
+
+  gateMode = "allow";
+  await starter();
+  await queue.waitForIdle();
+  assert.ok(fetchCalls > 0);
+});
+
+test("in-flight status requests are isolated per connection", async () => {
+  const originalFetch = globalThis.fetch;
+  const requests = [];
+  globalThis.fetch = (url) =>
+    new Promise((resolve) => {
+      requests.push({ url, resolve });
+    });
+  try {
+    const first = { api_base_url: "https://one.example.test", token: "fbs1_one" };
+    const second = { api_base_url: "https://two.example.test", token: "fbs1_two" };
+    const pendingFirst = fetchImageSyncPermission(first);
+    const pendingFirstAgain = fetchImageSyncPermission(first);
+    const pendingSecond = fetchImageSyncPermission(second);
+    assert.equal(requests.length, 2, "same connection shares one request");
+    void pendingFirstAgain;
+    assert.equal(requests[0].url, "https://one.example.test/api/notifications/status");
+    assert.equal(requests[1].url, "https://two.example.test/api/notifications/status");
+
+    requests[0].resolve({
+      status: 200,
+      ok: true,
+      async json() {
+        return { channel: "push", image_sync_allowed: true };
+      },
+    });
+    requests[1].resolve({
+      status: 200,
+      ok: true,
+      async json() {
+        return { channel: "telegram", image_sync_allowed: false };
+      },
+    });
+    assert.deepEqual(await pendingFirst, {
+      channel: "push",
+      image_sync_allowed: true,
+    });
+    assert.deepEqual(await pendingSecond, {
+      channel: "telegram",
+      image_sync_allowed: false,
+    });
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
 });

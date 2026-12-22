@@ -40,6 +40,43 @@ export function resolveApiUrl(apiBaseUrl, path) {
   return target;
 }
 
+export function createPermissionGate(
+  check,
+  { ttlMs = 3000, now = () => Date.now() } = {}
+) {
+  const cache = new WeakMap();
+  return function permission(key) {
+    if (!key || typeof key !== "object" || typeof check !== "function") {
+      return Promise.resolve(false);
+    }
+    const current = now();
+    const cached = cache.get(key);
+    if (cached && cached.expiresAt > current) return cached.promise;
+    const promise = Promise.resolve()
+      .then(() => check(key))
+      .then(
+        (value) => {
+          const allowed = Boolean(value);
+          cache.set(key, {
+            expiresAt: now() + Math.max(0, Number(ttlMs) || 0),
+            promise: Promise.resolve(allowed),
+          });
+          return allowed;
+        },
+        () => {
+          cache.set(key, {
+            expiresAt: now() + Math.max(0, Number(ttlMs) || 0),
+            promise: Promise.resolve(false),
+          });
+          return false;
+        }
+      );
+    cache.set(key, { expiresAt: current + Math.max(0, Number(ttlMs) || 0), promise });
+    return promise;
+  };
+}
+
+
 export async function sha256Hex(buffer, cryptoImpl = globalThis.crypto) {
   if (!cryptoImpl?.subtle?.digest) {
     throw new Error("SHA-256 is not available");
@@ -92,15 +129,25 @@ export async function syncListingImage(record, options) {
     now = () => Date.now(),
     imageDownloads = new Map(),
     shouldContinue = () => true,
+    shouldFinish = shouldContinue,
+    permissionCheck = () => true,
   } = options;
   const listingId = listingIdFromRecord(record);
   if (!listingId) return { terminal: true };
   if (typeof fetchImpl !== "function") {
     return { terminal: true, error: "fetch_unavailable" };
   }
+  const permissionAllows = async () => {
+    if (typeof permissionCheck !== "function") return true;
+    try {
+      return Boolean(await permissionCheck(connection));
+    } catch {
+      return false;
+    }
+  };
 
-  const updateListing = async (patch) => {
-    if (!shouldContinue()) return null;
+  const updateListing = async (patch, { force = false } = {}) => {
+    if (!force && !shouldContinue()) return null;
     return inbox.update(record.id, { ...patch, imageUpdatedAt: now() });
   };
 
@@ -111,6 +158,10 @@ export async function syncListingImage(record, options) {
     }
   }
 
+  if (!(await permissionAllows())) {
+    return { terminal: true, permissionDenied: true };
+  }
+  if (!shouldContinue()) return { terminal: true, stopped: true };
   await updateListing({ imageStatus: "pending", imageError: null });
 
   let metadataUrl;
@@ -204,6 +255,11 @@ export async function syncListingImage(record, options) {
     return { terminal: true, local: true };
   }
 
+  if (!(await permissionAllows())) {
+    return { terminal: true, permissionDenied: true };
+  }
+  if (!shouldContinue()) return { terminal: true, stopped: true };
+
   const downloadKey = imageId;
   let downloadTask = imageDownloads.get(downloadKey);
   if (!downloadTask) {
@@ -273,7 +329,7 @@ export async function syncListingImage(record, options) {
       if (digest !== imageId) {
         return { terminal: true, error: "hash_mismatch" };
       }
-      if (!shouldContinue()) return { stopped: true };
+      if (!shouldFinish()) return { stopped: true };
       try {
         await inbox.putImage({
           imageId,
@@ -293,17 +349,20 @@ export async function syncListingImage(record, options) {
   }
 
   const result = await downloadTask;
-  if (!shouldContinue()) return { terminal: true, stopped: true };
   if (result.stopped) return { terminal: true, stopped: true };
   if (result.authInvalid) return result;
   if (result.retryAfter !== undefined) return result;
   if (result.transient) return result;
   if (result.saved) {
-    await updateListing({
-      imageId,
-      imageStatus: "available",
-      imageError: null,
-    });
+    if (!shouldFinish()) return { terminal: true, stopped: true };
+    await updateListing(
+      {
+        imageId,
+        imageStatus: "available",
+        imageError: null,
+      },
+      { force: true }
+    );
     return { terminal: true, saved: true, imageId };
   }
   await updateListing({
@@ -326,6 +385,7 @@ export function createImageSyncQueue({
   now = () => Date.now(),
   onAuthInvalid = () => {},
   onStatusChange = () => {},
+  permissionCheck = () => true,
 } = {}) {
   if (!inbox) throw new Error("inbox is required");
   const limit = Math.max(1, Math.min(3, Number(concurrency) || 3));
@@ -349,7 +409,7 @@ export function createImageSyncQueue({
     active: active.size,
     retries: retries.size,
     authInvalid,
-    enabled: Boolean(connection?.enabled && !authInvalid),
+    enabled: Boolean(connection?.enabled && !authInvalid && !stopped),
   });
   const notify = () => {
     try {
@@ -404,6 +464,7 @@ export function createImageSyncQueue({
 
   async function runJob(job) {
     const jobGeneration = generation;
+    const jobConnection = connection;
     let outcome = null;
     try {
       const record = await inbox.get(job.key);
@@ -417,6 +478,9 @@ export function createImageSyncQueue({
         imageDownloads,
         shouldContinue: () =>
           !stopped && !authInvalid && jobGeneration === generation,
+        shouldFinish: () =>
+          !authInvalid && jobConnection === connection,
+        permissionCheck,
       });
     } catch {
       outcome = { transient: true, error: "unexpected_error" };

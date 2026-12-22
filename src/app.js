@@ -22,7 +22,7 @@ import {
   getOrCreateDeviceId,
   pairingArtifacts,
 } from "./subscription.js";
-import { createImageSyncQueue } from "./image-sync.js";
+import { createImageSyncQueue, createPermissionGate } from "./image-sync.js";
 import { createPairingManager } from "./pairing.js";
 
 const state = {
@@ -39,7 +39,7 @@ const IMAGE_API_SETTING_KEY = "imageApi";
 
 let serviceWorkerUpdates = null;
 let imageSyncQueue = null;
-let imageSyncConnection = null;
+const imageSyncPermissionRequests = new WeakMap();
 let pairingManager = null;
 
 const ROUTES = Object.freeze(["home", "settings", "status"]);
@@ -236,6 +236,24 @@ export function pairingStatusText(snapshot) {
     default:
       return "";
   }
+}
+
+
+export function imageSyncPermissionFromStatus(status) {
+  return Boolean(
+    status &&
+      status.channel === "push" &&
+      status.image_sync_allowed === true
+  );
+}
+
+
+export function canStartImageSync(connection, status) {
+  return Boolean(
+    canEnableImageApi(connection) &&
+      connection.enabled &&
+      imageSyncPermissionFromStatus(status)
+  );
 }
 
 
@@ -1023,6 +1041,7 @@ function imageSyncQueueInstance() {
   if (imageSyncQueue === null) {
     imageSyncQueue = createImageSyncQueue({
       inbox,
+      permissionCheck: (connection) => imageSyncPermissionGate(connection),
       onAuthInvalid: handleImageAuthInvalid,
       onStatusChange: (snapshot) => {
         if (
@@ -1052,6 +1071,104 @@ function handleImageAuthInvalid() {
 }
 
 
+export async function fetchImageSyncPermission(connection) {
+  if (!connection || typeof connection !== "object") return null;
+  const existing = imageSyncPermissionRequests.get(connection);
+  if (existing) return existing;
+  const request = (async () => {
+    try {
+      const base = new URL(connection.api_base_url);
+      if (base.protocol !== "https:" || !base.hostname) return null;
+      const target = new URL("/api/notifications/status", base);
+      if (target.origin !== base.origin) return null;
+      const response = await withTimeout(
+        fetch(target.href, {
+          headers: { Authorization: `Bearer ${connection.token}` },
+        }),
+        10000,
+        null
+      );
+      if (!response) return null;
+      if (response.status === 401) {
+        handleImageAuthInvalid();
+        return null;
+      }
+      if (!response.ok) return null;
+      const data = await response.json();
+      return {
+        channel: data?.channel,
+        image_sync_allowed: data?.image_sync_allowed === true,
+      };
+    } catch {
+      return null;
+    } finally {
+      imageSyncPermissionRequests.delete(connection);
+    }
+  })();
+  imageSyncPermissionRequests.set(connection, request);
+  return request;
+}
+
+
+const imageSyncPermissionGate = createPermissionGate(async (connection) => {
+  const status = await fetchImageSyncPermission(connection);
+  return canStartImageSync(connection, status);
+});
+
+
+export function createImageSyncStarter({
+  getQueue,
+  getConnection,
+  gate,
+  listRecords,
+}) {
+  let activeConnection = null;
+  return async function startImageSync() {
+    const queue = getQueue();
+    if (!queue) return;
+    const connection = getConnection();
+    if (!connection) {
+      queue.stop();
+      activeConnection = null;
+      return;
+    }
+    let allowed = false;
+    try {
+      allowed = Boolean(await gate(connection));
+    } catch {
+      allowed = false;
+    }
+    if (!allowed) {
+      queue.stop();
+      // A later Push decision must be able to reset the stopped queue even
+      // when the connection object is exactly the same.
+      activeConnection = null;
+      return;
+    }
+    if (activeConnection !== connection) {
+      queue.setConnection(connection);
+      activeConnection = connection;
+    }
+    // Let already-started jobs release their active keys before re-enqueuing;
+    // otherwise a resumed queue could skip the listing that was in flight.
+    await queue.waitForIdle();
+    try {
+      queue.enqueueAll(await listRecords());
+    } catch {
+      // Image synchronization is optional; inbox errors stay in their layer.
+    }
+  };
+}
+
+
+const imageSyncStarter = createImageSyncStarter({
+  getQueue: () => imageSyncQueue,
+  getConnection: () => state.imageApi,
+  gate: (connection) => imageSyncPermissionGate(connection),
+  listRecords: () => inbox.list(),
+});
+
+
 async function syncPendingImages() {
   const connection = state.imageApi;
   if (
@@ -1063,17 +1180,8 @@ async function syncPendingImages() {
     imageSyncQueue?.stop();
     return;
   }
-  const queue = imageSyncQueueInstance();
-  if (queue === null) return;
-  if (imageSyncConnection !== connection) {
-    queue.setConnection(connection);
-    imageSyncConnection = connection;
-  }
-  try {
-    queue.enqueueAll(await inbox.list());
-  } catch {
-    // Image synchronization is optional: inbox failures stay in their layer.
-  }
+  imageSyncQueueInstance();
+  await imageSyncStarter();
 }
 
 
@@ -1262,7 +1370,6 @@ async function importImageApiConnection() {
   }
   state.imageApi = connection;
   imageSyncQueue?.stop();
-  imageSyncConnection = null;
   await cancelPairingIfPending();
   entry.value = "";
   setImageApiMessage(
@@ -1330,7 +1437,6 @@ async function removeImageApiConnection() {
   }
   state.imageApi = null;
   imageSyncQueue?.stop();
-  imageSyncConnection = null;
   await cancelPairingIfPending();
   renderImageApiState();
 }

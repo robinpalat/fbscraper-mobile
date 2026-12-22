@@ -5,6 +5,7 @@ import { webcrypto } from "node:crypto";
 import "../src/inbox-core.js";
 import {
   createImageSyncQueue,
+  createPermissionGate,
   listingIdFromRecord,
   resolveApiUrl,
   sha256Hex,
@@ -419,4 +420,308 @@ test("inbox storage does not wait for a pending image download", async () => {
 
   release();
   await queue.waitForIdle();
+});
+
+test("permission gate caches per connection and refreshes after TTL", async () => {
+  let now = 1000;
+  let calls = 0;
+  const key = {};
+  const other = {};
+  const gate = createPermissionGate(
+    async () => {
+      calls += 1;
+      return true;
+    },
+    { ttlMs: 100, now: () => now }
+  );
+  assert.equal(await gate(key), true);
+  assert.equal(await gate(key), true);
+  assert.equal(calls, 1);
+  assert.equal(await gate(other), true);
+  assert.equal(calls, 2);
+  now = 1101;
+  assert.equal(await gate(key), true);
+  assert.equal(calls, 3);
+});
+
+test("permission is checked again before starting each image download", async () => {
+  const inbox = await makeInbox([20]);
+  const [record] = await inbox.list();
+  const { buffer, imageId, bytes } = await makeImage([5, 5, 5]);
+  let metadataCalls = 0;
+  let imageCalls = 0;
+  const decisions = [true, false];
+  const fetchImpl = async (url) => {
+    if (url.includes("/by-listing/")) {
+      metadataCalls += 1;
+      return response({ jsonBody: availableMetadata(imageId, bytes.length) });
+    }
+    imageCalls += 1;
+    return response({
+      bytes: buffer,
+      headers: { "content-type": "image/webp" },
+    });
+  };
+  const outcome = await syncListingImage(record, {
+    inbox,
+    connection,
+    fetchImpl,
+    cryptoImpl,
+    permissionCheck: async () => decisions.shift() ?? false,
+  });
+  assert.equal(outcome.permissionDenied, true);
+  assert.equal(metadataCalls, 1);
+  assert.equal(imageCalls, 0);
+  assert.equal(await inbox.getImage(imageId), null);
+});
+
+test("a denied permission prevents the metadata request entirely", async () => {
+  const inbox = await makeInbox([21]);
+  const [record] = await inbox.list();
+  let calls = 0;
+  const outcome = await syncListingImage(record, {
+    inbox,
+    connection,
+    fetchImpl: async () => {
+      calls += 1;
+      return response({ jsonBody: { status: "none" } });
+    },
+    cryptoImpl,
+    permissionCheck: async () => false,
+  });
+  assert.equal(outcome.permissionDenied, true);
+  assert.equal(calls, 0);
+});
+
+test("a download already started is not interrupted by a later denial", async () => {
+  const inbox = await makeInbox([22]);
+  const [record] = await inbox.list();
+  const { buffer, imageId, bytes } = await makeImage([6, 6, 6]);
+  let release;
+  let permissionCalls = 0;
+  const fetchImpl = async (url) => {
+    if (url.includes("/by-listing/")) {
+      return response({ jsonBody: availableMetadata(imageId, bytes.length) });
+    }
+    return new Promise((resolve) => {
+      release = () =>
+        resolve(
+          response({
+            bytes: buffer,
+            headers: { "content-type": "image/webp" },
+          })
+        );
+    });
+  };
+  const promise = syncListingImage(record, {
+    inbox,
+    connection,
+    fetchImpl,
+    cryptoImpl,
+    permissionCheck: async () => {
+      permissionCalls += 1;
+      return true;
+    },
+  });
+  await tick();
+  assert.equal(typeof release, "function");
+  // The permission is no longer consulted once the image request started.
+  release();
+  const outcome = await promise;
+  assert.equal(outcome.saved, true);
+  assert.equal(permissionCalls, 2);
+  assert.ok(await inbox.getImage(imageId));
+});
+
+test("a denial during a multi-item queue prevents later item downloads", async () => {
+  const inbox = await makeInbox([40, 41, 42]);
+  const { buffer, imageId, bytes } = await makeImage([7, 7, 7]);
+  let allowed = true;
+  let metadataCalls = 0;
+  let imageCalls = 0;
+  const queue = createImageSyncQueue({
+    inbox,
+    concurrency: 1,
+    permissionCheck: async () => allowed,
+    fetchImpl: async (url) => {
+      if (url.includes("/by-listing/")) {
+        metadataCalls += 1;
+        // The channel changes while the first item is being processed.
+        allowed = false;
+        return response({ jsonBody: availableMetadata(imageId, bytes.length) });
+      }
+      imageCalls += 1;
+      return response({
+        bytes: buffer,
+        headers: { "content-type": "image/webp" },
+      });
+    },
+  });
+  queue.setConnection(connection);
+  queue.enqueueAll(await inbox.list());
+  await queue.waitForIdle();
+  assert.equal(metadataCalls, 1);
+  assert.equal(imageCalls, 0);
+});
+
+function createSignal() {
+  const events = [];
+  const waiters = [];
+  return {
+    emit() {
+      if (waiters.length) waiters.shift()();
+      else events.push(true);
+    },
+    wait() {
+      if (events.length) {
+        events.pop();
+        return Promise.resolve();
+      }
+      return new Promise((resolve) => waiters.push(resolve));
+    },
+  };
+}
+
+test("stop/setConnection preserves an in-flight result and resumes pending work", async () => {
+  const inbox = await makeInbox([50, 51]);
+  const images = new Map([
+    ["50", await makeImage([10, 10])],
+    ["51", await makeImage([11, 11])],
+  ]);
+  const imageCalls = new Map();
+  const releases = new Map();
+  const downloadStarted = createSignal();
+  const byImageId = new Map([...images.values()].map((img) => [img.imageId, img]));
+  const fetchImpl = async (url) => {
+    if (url.includes("/by-listing/")) {
+      const listingId = url.match(/by-listing\/(\d+)/)[1];
+      const img = images.get(listingId);
+      return response({ jsonBody: availableMetadata(img.imageId, img.bytes.length) });
+    }
+    const imageId = url.split("/").pop();
+    imageCalls.set(imageId, (imageCalls.get(imageId) || 0) + 1);
+    downloadStarted.emit();
+    return new Promise((resolve) => {
+      releases.set(imageId, () =>
+        resolve(
+          response({
+            bytes: byImageId.get(imageId).buffer,
+            headers: { "content-type": "image/webp" },
+          })
+        )
+      );
+    });
+  };
+  const queue = createImageSyncQueue({
+    inbox,
+    fetchImpl,
+    cryptoImpl,
+    concurrency: 1,
+  });
+  queue.setConnection(connection);
+  queue.enqueueAll(await inbox.list());
+  await downloadStarted.wait();
+
+  queue.stop();
+  queue.setConnection(connection);
+  queue.enqueueAll(await inbox.list());
+
+  const firstId = [...releases.keys()][0];
+  releases.get(firstId)();
+  releases.delete(firstId);
+  await downloadStarted.wait();
+  const secondId = [...releases.keys()][0];
+  releases.get(secondId)();
+  await queue.waitForIdle();
+
+  const rows = await inbox.list();
+  assert.ok(rows.every((row) => row.imageStatus === "available"));
+  assert.deepEqual([...imageCalls.values()], [1, 1]);
+});
+
+test("an active download that ends in error keeps the previous Blob", async () => {
+  const inbox = await makeInbox([52]);
+  const [record] = await inbox.list();
+  const oldImageId = "e".repeat(64);
+  await inbox.putImage({
+    imageId: oldImageId,
+    blob: new Blob([new Uint8Array([9])], { type: "image/webp" }),
+    mimeType: "image/webp",
+    sizeBytes: 1,
+    sha256: oldImageId,
+    storedAt: 1,
+  });
+  await inbox.update(record.id, {
+    imageId: oldImageId,
+    imageStatus: "pending",
+  });
+  const newImage = await makeImage([12, 12]);
+  let release;
+  let imageCalls = 0;
+  const downloadStarted = createSignal();
+  const queue = createImageSyncQueue({
+    inbox,
+    concurrency: 1,
+    fetchImpl: async (url) => {
+      if (url.includes("/by-listing/")) {
+        return response({
+          jsonBody: availableMetadata(newImage.imageId, newImage.bytes.length),
+        });
+      }
+      imageCalls += 1;
+      downloadStarted.emit();
+      return new Promise((_resolve, reject) => {
+        release = () => reject(new TypeError("network lost"));
+      });
+    },
+  });
+  queue.setConnection(connection);
+  queue.enqueueAll(await inbox.list());
+  await downloadStarted.wait();
+  queue.stop();
+  queue.setConnection(connection);
+  release();
+  await queue.waitForIdle();
+
+  assert.equal(imageCalls, 1);
+  assert.ok(await inbox.getImage(oldImageId));
+  assert.equal(await inbox.getImage(newImage.imageId), null);
+  assert.equal((await inbox.get(record.id)).imageId, oldImageId);
+});
+
+test("a previous connection cannot save into the new connection context", async () => {
+  const inbox = await makeInbox([53]);
+  const img = await makeImage([13, 13]);
+  let release;
+  const downloadStarted = createSignal();
+  const queue = createImageSyncQueue({
+    inbox,
+    concurrency: 1,
+    fetchImpl: async (url) => {
+      if (url.includes("/by-listing/")) {
+        return response({ jsonBody: availableMetadata(img.imageId, img.bytes.length) });
+      }
+      downloadStarted.emit();
+      return new Promise((resolve) => {
+        release = () =>
+          resolve(
+            response({
+              bytes: img.buffer,
+              headers: { "content-type": "image/webp" },
+            })
+          );
+      });
+    },
+  });
+  const firstConnection = { ...connection };
+  queue.setConnection(firstConnection);
+  queue.enqueueAll(await inbox.list());
+  await downloadStarted.wait();
+  queue.stop();
+  queue.setConnection({ ...connection });
+  release();
+  await queue.waitForIdle();
+
+  assert.equal(await inbox.getImage(img.imageId), null);
+  assert.notEqual((await inbox.list())[0].imageStatus, "available");
 });
